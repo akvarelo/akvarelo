@@ -1,0 +1,47 @@
+# Akvarelo configuration. Every value is optional; whatever is missing falls
+# back to the built-in default. Start with:
+#   akvarelo -config /etc/akvarelo/config.yaml
+
+listen: ":8080"
+
+# Read-only access to the Akvorado database.
+# Only used from milestone 2 onwards; ignored in demo mode (-demo).
+clickhouse:
+  addr: "clickhouse:9000"
+  database: "default"
+  username: "akvarelo"
+  password: ""
+  table: "flows"
+  timeout: 30s
+
+graph:
+  # Time window used when the URL carries none.
+  default_window: 1h
+  # Upper bound, so nobody accidentally queries a year. The UI offers up to
+  # seven days.
+  max_window: 168h
+  # Truncation of large graphs - the largest edges survive.
+  max_edges: 1500
+  max_nodes: 800
+  # Upper bound for the flow table and the CSV export.
+  max_rows: 5000
+  # Concentric rings, the outer structure: "scope" puts private address space
+  # inside and the internet outside, "off" leaves placement to the layout.
+  rings: scope
+  # Bubbles *inside* the internal ring, grouped by Akvorado's per-network
+  # attributes: "site", "role", "site-role" (roles nested in sites), "none".
+  # A bubble holding a single network is dropped again.
+  clusters: site
+  # Role heuristic: from this many distinct peers on a fixed port onwards a
+  # device counts as a server.
+  role_min_peers: 3
+  # Ports above this only count as a server service when named below.
+  role_max_port: 1024
+
+# Port to service name. These entries extend the built-in table
+# (53 DNS, 88 Kerberos, 389 LDAP, 445 SMB, 443 HTTPS, …) or override
+# individual entries.
+services:
+  8006: "Proxmox"
+  9000: "Portainer"
+  19999: "Netdata"

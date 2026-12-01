@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Akvarelo</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'><circle cx='128' cy='128' r='92' fill='none' stroke='%2394a3b8' stroke-opacity='.45' stroke-width='6' stroke-dasharray='10 11'/><g stroke='%237d8ea8' stroke-width='11' stroke-linecap='round'><path d='M96 150 L184 92'/><path d='M96 150 L178 176'/><path d='M96 150 L74 64'/></g><circle cx='96' cy='150' r='28' fill='%2360a5fa'/><circle cx='184' cy='92' r='20' fill='%2334d399'/><circle cx='178' cy='176' r='18' fill='%23fbbf24'/><circle cx='74' cy='64' r='15' fill='%23f0abfc'/></svg>">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <header class="brand">
+      <svg class="brand-mark" viewBox="0 0 256 256" aria-hidden="true">
+        <circle cx="128" cy="128" r="92" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="4" stroke-dasharray="10 11" stroke-linecap="round"/>
+        <circle cx="128" cy="128" r="58" fill="none" stroke="currentColor" stroke-opacity=".3" stroke-width="3" stroke-dasharray="7 9" stroke-linecap="round"/>
+        <g stroke="#7d8ea8" stroke-width="9" stroke-linecap="round" fill="none">
+          <path d="M96 150 L184 92"/><path d="M96 150 L178 176"/><path d="M96 150 L74 64"/>
+        </g>
+        <circle cx="96" cy="150" r="26" fill="#60a5fa"/>
+        <circle cx="184" cy="92" r="18" fill="#34d399"/>
+        <circle cx="178" cy="176" r="16" fill="#fbbf24"/>
+        <circle cx="74" cy="64" r="13" fill="#f0abfc"/>
+      </svg>
+      <div class="brand-text">
+        <h1>Akvarelo</h1>
+        <p class="brand-sub" id="mode-line">loading …</p>
+      </div>
+      <button type="button" id="btn-theme" class="icon-btn" title="Switch light / dark" aria-label="Switch light / dark">◐</button>
+    </header>
+
+    <form id="filters" class="filters" autocomplete="off">
+      <label class="field">
+        <span>Device / IP / group</span>
+        <input type="search" id="f-search" name="q" placeholder="e.g. dc01, 10.20.20., DMZ">
+      </label>
+
+      <label class="field">
+        <span>Direction</span>
+        <select id="f-dir" name="dir">
+          <option value="any">Any</option>
+          <option value="src">Source only</option>
+          <option value="dst">Destination only</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Service / port</span>
+        <input type="text" id="f-port" name="port" list="service-list" placeholder="e.g. SMB or 445">
+        <datalist id="service-list"></datalist>
+      </label>
+
+      <label class="field">
+        <span>Time window</span>
+        <select id="f-window" name="window">
+          <option value="15m">last 15 minutes</option>
+          <option value="1h" selected>last hour</option>
+          <option value="6h">last 6 hours</option>
+          <option value="24h">last 24 hours</option>
+          <option value="72h">last 3 days</option>
+          <option value="168h">last 7 days</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Rings</span>
+        <select id="f-rings">
+          <option value="scope">Internal vs. internet</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Edge labels</span>
+        <select id="f-labels">
+          <option value="smart">One per bundle</option>
+          <option value="all">All</option>
+          <option value="none">Only on hover</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>Bubbles inside</span>
+        <select id="f-cluster">
+          <option value="none">None</option>
+          <option value="site" selected>Per site</option>
+          <option value="role">Per role</option>
+          <option value="site-role">Role inside site</option>
+        </select>
+      </label>
+
+      <details class="advanced" id="advanced">
+        <summary>Advanced filter</summary>
+        <textarea id="f-filter" rows="2" spellcheck="false"
+                  placeholder="Port = 445 AND SrcSite = HQ"></textarea>
+        <p class="hint">Ctrl+Enter to apply · <a href="#" id="filter-help-toggle">fields</a></p>
+        <p class="filter-error" id="filter-error" hidden></p>
+        <div class="filter-help" id="filter-help" hidden>
+          <p>Wireshark spelling works too — both lines mean the same:</p>
+          <p><code>tcp.dstport == 445 &amp;&amp; ip.src == 10.20.0.0/16</code><br>
+             <code>Port = 445 AND SrcAddr IN 10.20.0.0/16</code></p>
+          <p><code>=</code> <code>==</code> <code>eq</code> · <code>!=</code> <code>ne</code> ·
+             <code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code> (numbers) ·
+             <code>IN (a, b)</code> <code>in {a, b}</code> · <code>contains</code> <code>LIKE dc%</code></p>
+          <p><code>AND</code> <code>&amp;&amp;</code> · <code>OR</code> <code>||</code> ·
+             <code>NOT</code> <code>!</code> · parentheses</p>
+          <p id="filter-fields"></p>
+          <p class="muted">Addresses take a prefix. <code>Addr</code>, <code>Group</code>,
+             <code>Site</code> and friends match either end, like
+             <code>ip.addr</code> — and <code>!=</code> on them means neither end.</p>
+        </div>
+      </details>
+
+      <div class="field-row">
+        <button type="submit" class="primary">Apply</button>
+        <button type="button" id="btn-reset">Reset</button>
+      </div>
+
+      <label class="check">
+        <input type="checkbox" id="f-auto" checked>
+        <span>Auto refresh (60 s) <em id="countdown"></em></span>
+      </label>
+    </form>
+
+    <div class="field-row tight">
+      <button type="button" id="btn-expand-all">Expand all</button>
+      <button type="button" id="btn-collapse-all">Collapse all</button>
+    </div>
+    <div class="field-row tight">
+      <button type="button" id="btn-fit">Fit</button>
+      <button type="button" id="btn-relayout">Re-layout</button>
+    </div>
+
+    <div class="chips" id="expanded-chips" hidden></div>
+
+    <section class="panel" id="details">
+      <h2>Details</h2>
+      <p class="muted">Click a node or an edge. Right-click for actions.</p>
+    </section>
+
+    <section class="legend">
+      <h2>Legend</h2>
+      <ul>
+        <li><i class="sw grp"></i> Group (Akvorado network name)</li>
+        <li><i class="sw grp auto"></i> Group derived from the /24</li>
+        <li><i class="sw dev server"></i> Server (many peers, fixed port)</li>
+        <li><i class="sw dev client"></i> Client</li>
+        <li><i class="sw dev external"></i> Outside RFC 1918</li>
+        <li><i class="sw bubble"></i> Site / role bubble</li>
+        <li><i class="sw edge"></i> Edge width = bytes</li>
+      </ul>
+    </section>
+
+    <footer class="status" id="status">–</footer>
+  </aside>
+
+  <main class="main">
+    <div class="canvas">
+      <svg class="rings" id="rings" aria-hidden="true"></svg>
+      <div id="cy"></div>
+      <div id="toast" class="toast" hidden></div>
+      <div id="spinner" class="spinner" hidden></div>
+    </div>
+
+    <section class="table-panel" id="table-panel">
+      <div class="table-resize" id="table-resize" title="Drag to resize, double-click to toggle"><span></span></div>
+      <header class="table-bar">
+        <button type="button" id="btn-table" class="chevron" aria-expanded="false" title="Show or hide the flow table">▲</button>
+        <strong>Flows</strong>
+        <span class="muted" id="table-count"></span>
+
+        <label class="inline">
+          <span>Group by</span>
+          <select id="t-mode">
+            <option value="device">Devices (src/dst IP)</option>
+            <option value="group">Subnets / groups</option>
+            <option value="view">Follow the graph</option>
+          </select>
+        </label>
+
+        <label class="check inline">
+          <input type="checkbox" id="t-groupby" checked>
+          <span>subnet headers</span>
+        </label>
+
+        <div class="menu">
+          <button type="button" id="btn-cols">Columns ▾</button>
+          <div class="menu-body" id="col-menu" hidden></div>
+        </div>
+
+        <button type="button" id="btn-csv">CSV</button>
+      </header>
+
+      <div class="table-scroll" id="table-scroll">
+        <table class="flows" id="flows">
+          <thead id="flows-head"></thead>
+          <tbody id="flows-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="ctx" id="ctx-menu" hidden></div>
+
+<script src="vendor/cytoscape.min.js"></script>
+<script src="vendor/layout-base.js"></script>
+<script src="vendor/cose-base.js"></script>
+<script src="vendor/cytoscape-fcose.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

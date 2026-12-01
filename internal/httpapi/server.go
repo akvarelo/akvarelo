@@ -1,0 +1,505 @@
+// Package httpapi serves the HTTP interface and the frontend.
+package httpapi
+
+import (
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/akvarelo/akvarelo/internal/config"
+	"github.com/akvarelo/akvarelo/internal/filter"
+	"github.com/akvarelo/akvarelo/internal/flow"
+)
+
+// Server ties configuration, data source and frontend together.
+type Server struct {
+	cfg     config.Config
+	store   flow.Store
+	builder flow.Builder
+	log     *slog.Logger
+	version string
+	mode    string
+	mux     *http.ServeMux
+}
+
+// Options controls how the server is assembled.
+type Options struct {
+	Config  config.Config
+	Store   flow.Store
+	Assets  fs.FS
+	Logger  *slog.Logger
+	Version string
+	Mode    string // "demo" or "clickhouse"
+}
+
+// New builds the server including its routes.
+func New(opts Options) *Server {
+	log := opts.Logger
+	if log == nil {
+		log = slog.Default()
+	}
+	s := &Server{
+		cfg:   opts.Config,
+		store: opts.Store,
+		builder: flow.Builder{
+			Services:     opts.Config.Services,
+			RoleMinPeers: opts.Config.Graph.RoleMinPeers,
+			RoleMaxPort:  opts.Config.Graph.RoleMaxPort,
+			MaxEdges:     opts.Config.Graph.MaxEdges,
+			MaxNodes:     opts.Config.Graph.MaxNodes,
+			Rings:        opts.Config.Graph.Rings,
+			Clusters:     opts.Config.Graph.Clusters,
+		},
+		log:     log,
+		version: opts.Version,
+		mode:    opts.Mode,
+		mux:     http.NewServeMux(),
+	}
+
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/graph", s.handleGraph)
+	s.mux.HandleFunc("GET /api/group/{name}", s.handleGroup)
+	// Additions to the spec: the service table for the filter dropdown and the
+	// aggregated flow table below the graph, including its CSV export.
+	s.mux.HandleFunc("GET /api/services", s.handleServices)
+	s.mux.HandleFunc("GET /api/flows", s.handleFlows)
+	s.mux.HandleFunc("GET /api/flows.csv", s.handleFlowsCSV)
+	s.mux.HandleFunc("GET /api/filter/fields", s.handleFilterFields)
+
+	if opts.Assets != nil {
+		s.mux.Handle("GET /", http.FileServerFS(opts.Assets))
+	}
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+	s.mux.ServeHTTP(rec, r)
+	if strings.HasPrefix(r.URL.Path, "/api/") {
+		s.log.Debug("request",
+			"method", r.Method, "path", r.URL.Path,
+			"status", rec.status, "took", time.Since(start).Round(time.Millisecond))
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusRecorder) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	body := map[string]any{
+		"status":  "ok",
+		"mode":    s.mode,
+		"version": s.version,
+		"time":    time.Now().UTC(),
+	}
+	if err := s.store.Ping(ctx); err != nil {
+		body["status"] = "degraded"
+		body["error"] = err.Error()
+		writeJSON(w, http.StatusServiceUnavailable, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+func (s *Server) handleServices(w http.ResponseWriter, _ *http.Request) {
+	type svc struct {
+		Port int    `json:"port"`
+		Name string `json:"name"`
+	}
+	out := make([]svc, 0, len(s.cfg.Services))
+	for port, name := range s.cfg.Services {
+		out = append(out, svc{Port: port, Name: name})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Port < out[j].Port
+	})
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleFilterFields lists the fields the advanced filter accepts, so the UI
+// can show them without hardcoding a second copy of the list.
+func (s *Server) handleFilterFields(w http.ResponseWriter, _ *http.Request) {
+	type field struct {
+		Name string `json:"name"`
+		Kind string `json:"kind"`
+	}
+	kinds := map[filter.Kind]string{
+		filter.KindString: "string",
+		filter.KindNumber: "number",
+		filter.KindAddr:   "address",
+	}
+	out := []field{}
+	// The either-end fields first: they are what people reach for.
+	for _, name := range filter.PairFields() {
+		out = append(out, field{Name: name, Kind: "either end"})
+	}
+	for _, f := range filter.Fields() {
+		out = append(out, field{Name: f.Name, Kind: kinds[f.Kind]})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleGraph(w http.ResponseWriter, r *http.Request) {
+	q, err := s.parseQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	rings, err := s.parseRings(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	cluster, err := s.parseClusters(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	g, err := s.builder.Build(r.Context(), s.store, q, rings, cluster)
+	if err != nil {
+		s.log.Error("building graph", "error", err)
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, g)
+}
+
+// handleGroup returns the subgraph of a single group: its devices and every
+// edge attached to them.
+func (s *Server) handleGroup(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("group name missing"))
+		return
+	}
+	q, err := s.parseQuery(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	// The requested group is always expanded in this view.
+	q.Expanded[name] = true
+
+	g, err := s.builder.Build(r.Context(), s.store, q, flow.RingsOff, flow.ClusterNone)
+	if err != nil {
+		s.log.Error("building group", "group", name, "error", err)
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, subgraphOf(g, name))
+}
+
+// subgraphOf cuts the devices of one group and their edges out of the full
+// graph.
+func subgraphOf(g *flow.Graph, group string) *flow.Graph {
+	keep := map[string]bool{}
+	out := &flow.Graph{Meta: g.Meta}
+	for _, n := range g.Nodes {
+		if n.Kind == flow.KindDevice && n.Group == group {
+			keep[n.ID] = true
+			out.Nodes = append(out.Nodes, n)
+		}
+		if n.Kind == flow.KindGroup && n.Group == group {
+			out.Nodes = append(out.Nodes, n)
+		}
+	}
+	for _, e := range g.Edges {
+		if keep[e.Source] || keep[e.Target] {
+			out.Edges = append(out.Edges, e)
+		}
+	}
+	out.Meta.Nodes = len(out.Nodes)
+	out.Meta.Edges = len(out.Edges)
+	return out
+}
+
+// flowTable builds the table from the query parameters.
+func (s *Server) flowTable(r *http.Request) (*flow.FlowTable, error) {
+	q, err := s.parseQuery(r)
+	if err != nil {
+		return nil, badRequest{err}
+	}
+	mode := r.URL.Query().Get("by")
+	switch mode {
+	case "", flow.ByDevice, flow.ByGroup, flow.ByView:
+	default:
+		return nil, badRequest{fmt.Errorf("by must be device, group or view, not %q", mode)}
+	}
+
+	limit := s.cfg.Graph.MaxRows
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return nil, badRequest{fmt.Errorf("limit %q is not a positive number", raw)}
+		}
+		if n < limit || limit == 0 {
+			limit = n
+		}
+	}
+	return s.builder.Table(r.Context(), s.store, q, mode, limit)
+}
+
+// badRequest marks errors the caller caused.
+type badRequest struct{ error }
+
+func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
+	table, err := s.flowTable(r)
+	if err != nil {
+		s.writeTableError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, table)
+}
+
+// csvColumns is the column order of the export. cols= selects a subset in
+// exactly that order.
+var csvColumns = []string{
+	"srcAddr", "srcName", "srcGroup", "srcSite", "srcRole",
+	"dstAddr", "dstName", "dstGroup", "dstSite", "dstRole",
+	"port", "service", "proto", "bytes", "packets", "flows",
+}
+
+func csvValue(row flow.FlowRow, col string) string {
+	switch col {
+	case "srcAddr":
+		return row.SrcAddr
+	case "srcName":
+		return row.SrcName
+	case "srcGroup":
+		return row.SrcGroup
+	case "srcSite":
+		return row.SrcSite
+	case "srcRole":
+		return row.SrcRole
+	case "dstAddr":
+		return row.DstAddr
+	case "dstName":
+		return row.DstName
+	case "dstGroup":
+		return row.DstGroup
+	case "dstSite":
+		return row.DstSite
+	case "dstRole":
+		return row.DstRole
+	case "port":
+		return strconv.Itoa(int(row.Port))
+	case "service":
+		return row.Service
+	case "proto":
+		return row.Proto
+	case "bytes":
+		return strconv.FormatUint(row.Bytes, 10)
+	case "packets":
+		return strconv.FormatUint(row.Packets, 10)
+	case "flows":
+		return strconv.FormatUint(row.Flows, 10)
+	}
+	return ""
+}
+
+func (s *Server) handleFlowsCSV(w http.ResponseWriter, r *http.Request) {
+	cols := csvColumns
+	if raw := strings.TrimSpace(r.URL.Query().Get("cols")); raw != "" {
+		known := map[string]bool{}
+		for _, c := range csvColumns {
+			known[c] = true
+		}
+		cols = nil
+		for _, c := range strings.Split(raw, ",") {
+			c = strings.TrimSpace(c)
+			if !known[c] {
+				writeError(w, http.StatusBadRequest, fmt.Errorf("unknown column %q", c))
+				return
+			}
+			cols = append(cols, c)
+		}
+	}
+
+	table, err := s.flowTable(r)
+	if err != nil {
+		s.writeTableError(w, err)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf("attachment; filename=\"akvarelo-%s.csv\"", time.Now().UTC().Format("2006-01-02-1504")))
+	cw := csv.NewWriter(w)
+	if err := cw.Write(cols); err != nil {
+		s.log.Error("writing csv", "error", err)
+		return
+	}
+	line := make([]string, len(cols))
+	for _, row := range table.Rows {
+		for i, c := range cols {
+			line[i] = csvValue(row, c)
+		}
+		if err := cw.Write(line); err != nil {
+			s.log.Error("writing csv", "error", err)
+			return
+		}
+	}
+	cw.Flush()
+	if err := cw.Error(); err != nil {
+		s.log.Error("finishing csv", "error", err)
+	}
+}
+
+func (s *Server) writeTableError(w http.ResponseWriter, err error) {
+	var bad badRequest
+	if errors.As(err, &bad) {
+		writeError(w, http.StatusBadRequest, bad.error)
+		return
+	}
+	s.log.Error("flow table", "error", err)
+	writeError(w, http.StatusInternalServerError, err)
+}
+
+// parseRings reads the ring mode from the URL, falling back to the configured
+// default.
+func (s *Server) parseRings(r *http.Request) (string, error) {
+	raw := r.URL.Query().Get("rings")
+	switch raw {
+	case "":
+		return s.cfg.Graph.Rings, nil
+	case flow.RingsScope, flow.RingsOff:
+		return raw, nil
+	}
+	return "", fmt.Errorf("rings must be scope or off, not %q", raw)
+}
+
+// parseClusters reads the cluster mode from the URL, falling back to the
+// configured default.
+func (s *Server) parseClusters(r *http.Request) (string, error) {
+	raw := r.URL.Query().Get("cluster")
+	switch raw {
+	case "":
+		return s.cfg.Graph.Clusters, nil
+	case flow.ClusterNone, flow.ClusterSite, flow.ClusterRole, flow.ClusterSiteRole:
+		return raw, nil
+	}
+	return "", fmt.Errorf("cluster must be none, site, role or site-role, not %q", raw)
+}
+
+// parseQuery reads the time window, filters and expanded groups from the URL.
+func (s *Server) parseQuery(r *http.Request) (flow.Query, error) {
+	v := r.URL.Query()
+	q := flow.Query{
+		Expanded:  map[string]bool{},
+		Search:    strings.TrimSpace(v.Get("q")),
+		Direction: flow.ParseDirection(v.Get("dir")),
+	}
+
+	window := s.cfg.Graph.DefaultWindow
+	if raw := v.Get("window"); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return q, fmt.Errorf("window %q: %w", raw, err)
+		}
+		if d <= 0 {
+			return q, fmt.Errorf("window must be positive")
+		}
+		window = d
+	}
+	if max := s.cfg.Graph.MaxWindow; max > 0 && window > max {
+		window = max
+	}
+
+	now := time.Now()
+	q.To = now
+	if raw := v.Get("to"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return q, fmt.Errorf("to %q: %w", raw, err)
+		}
+		q.To = t
+	}
+	q.From = q.To.Add(-window)
+	if raw := v.Get("from"); raw != "" {
+		t, err := time.Parse(time.RFC3339, raw)
+		if err != nil {
+			return q, fmt.Errorf("from %q: %w", raw, err)
+		}
+		q.From = t
+	}
+
+	if raw := v.Get("filter"); strings.TrimSpace(raw) != "" {
+		expr, err := filter.Parse(raw)
+		if err != nil {
+			return q, fmt.Errorf("filter: %w", err)
+		}
+		q.Filter = expr
+	}
+
+	if raw := strings.TrimSpace(v.Get("port")); raw != "" {
+		port, err := s.resolvePort(raw)
+		if err != nil {
+			return q, err
+		}
+		q.Port = port
+	}
+
+	for _, raw := range v["expanded"] {
+		for _, name := range strings.Split(raw, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				q.Expanded[name] = true
+			}
+		}
+	}
+
+	err := q.Validate()
+	return q, err
+}
+
+// resolvePort accepts a port number or a service name from the
+// configuration.
+func (s *Server) resolvePort(raw string) (uint16, error) {
+	if n, err := strconv.Atoi(raw); err == nil {
+		if n < 0 || n > 65535 {
+			return 0, fmt.Errorf("port %d is outside 0-65535", n)
+		}
+		return uint16(n), nil
+	}
+	for port, name := range s.cfg.Services {
+		if strings.EqualFold(name, raw) {
+			return uint16(port), nil
+		}
+	}
+	return 0, fmt.Errorf("unknown service %q", raw)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.Error("writing response", "error", err)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Akvarelo">
+  <title>Akvarelo</title>
+  <!-- The outer ring: everything outside RFC 1918. -->
+  <circle cx="128" cy="128" r="92" fill="none" stroke="#94a3b8" stroke-opacity=".45"
+          stroke-width="4" stroke-dasharray="10 11" stroke-linecap="round"/>
+  <!-- The inner ring: private address space. -->
+  <circle cx="128" cy="128" r="58" fill="none" stroke="#94a3b8" stroke-opacity=".3"
+          stroke-width="3" stroke-dasharray="7 9" stroke-linecap="round"/>
+  <!-- Edges, drawn under the nodes so the round caps tuck away. -->
+  <g stroke="#7d8ea8" stroke-width="9" stroke-linecap="round" fill="none">
+    <path d="M96 150 L184 92"/>
+    <path d="M96 150 L178 176"/>
+    <path d="M96 150 L74 64"/>
+  </g>
+  <!-- Nodes: a server, two peers, one of them outside the ring. -->
+  <circle cx="96" cy="150" r="26" fill="#60a5fa"/>
+  <circle cx="184" cy="92" r="18" fill="#34d399"/>
+  <circle cx="178" cy="176" r="16" fill="#fbbf24"/>
+  <circle cx="74" cy="64" r="13" fill="#f0abfc"/>
+</svg>

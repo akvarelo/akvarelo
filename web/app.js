@@ -1,0 +1,1562 @@
+/* Akvarelo UI.
+   The graph draws a collapsed group as a single node and an expanded one as a
+   Cytoscape compound. The client decides which groups are open; the server
+   resolves the edges, so the byte sums stay correct for any mix of open and
+   collapsed groups. */
+
+(function () {
+  'use strict';
+
+  const REFRESH_MS = 60000;
+  // This many of the largest edges keep a permanent service label.
+  const LABELLED_EDGES = 30;
+  const MAX_FIT_ZOOM = 1.6;
+  const STORE_KEY = 'akvarelo:';
+
+  const state = {
+    expanded: new Set(),
+    expandable: [],
+    rings: [],
+    ringGeometry: null,
+    // Angle each node holds on its ring, cached per ring membership. Without
+    // this a node would be re-sorted on every layout run and an expand would
+    // fling it to the far side of the circle.
+    ringAngles: new Map(),
+    auto: true,
+    theme: load('theme', null),
+    ringMode: load('ringMode', 'scope'),
+    labelMode: load('labelMode', 'smart'),
+    clusterMode: load('clusterMode', 'site'),
+    tableOpen: load('tableOpen', false),
+    tableHeight: load('tableHeight', 300),
+    columns: load('columns', null),
+    sort: { key: 'bytes', desc: true },
+    rows: [],
+    lastTableQuery: null,
+    nextRefresh: 0,
+    requestSeq: 0,
+    lastSignature: '',
+    firstLayout: true,
+    inFlight: false,
+  };
+
+  function load(key, fallback) {
+    try {
+      const raw = localStorage.getItem(STORE_KEY + key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch {
+      return fallback;
+    }
+  }
+
+  function save(key, value) {
+    try {
+      localStorage.setItem(STORE_KEY + key, JSON.stringify(value));
+    } catch {
+      /* private mode or full quota - not worth bothering the user */
+    }
+  }
+
+  const el = {};
+  for (const [name, id] of Object.entries({
+    cy: 'cy', rings: 'rings', form: 'filters', search: 'f-search', dir: 'f-dir',
+    port: 'f-port', window: 'f-window', ringMode: 'f-rings', clusterMode: 'f-cluster',
+    labelMode: 'f-labels', filter: 'f-filter', filterError: 'filter-error',
+    filterHelp: 'filter-help', filterHelpToggle: 'filter-help-toggle',
+    filterFields: 'filter-fields', advanced: 'advanced',
+    auto: 'f-auto',
+    countdown: 'countdown', services: 'service-list', details: 'details',
+    status: 'status', toast: 'toast', spinner: 'spinner', mode: 'mode-line',
+    reset: 'btn-reset', collapseAll: 'btn-collapse-all', expandAll: 'btn-expand-all',
+    fit: 'btn-fit', relayout: 'btn-relayout', theme: 'btn-theme',
+    chips: 'expanded-chips', ctx: 'ctx-menu', tablePanel: 'table-panel',
+    tableBtn: 'btn-table', tableCount: 'table-count', flowsHead: 'flows-head',
+    tableResize: 'table-resize',
+    flowsBody: 'flows-body', tableMode: 't-mode', groupBy: 't-groupby',
+    colsBtn: 'btn-cols', colMenu: 'col-menu', csv: 'btn-csv',
+  })) {
+    el[name] = document.getElementById(id);
+  }
+
+  /* ---------- Formatting ---------- */
+
+  function formatBytes(n) {
+    const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
+    let v = Number(n) || 0;
+    let i = 0;
+    while (v >= 1000 && i < units.length - 1) {
+      v /= 1000;
+      i++;
+    }
+    return (i === 0 ? v.toFixed(0) : v.toFixed(v < 10 ? 2 : 1)) + ' ' + units[i];
+  }
+
+  const numberFormat = new Intl.NumberFormat('en-US');
+  function formatCount(n) {
+    return numberFormat.format(Number(n) || 0);
+  }
+
+  function escapeHTML(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    })[c]);
+  }
+
+  /* ---------- Theme ---------- */
+
+  function effectiveTheme() {
+    if (state.theme) return state.theme;
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+
+  function applyTheme() {
+    if (state.theme) document.documentElement.dataset.theme = state.theme;
+    else delete document.documentElement.dataset.theme;
+    el.theme.textContent = effectiveTheme() === 'light' ? '☀' : '☾';
+    if (window.cyInstance) {
+      cyInstance.style(buildStyle());
+      drawRings();
+    }
+  }
+
+  function cssVar(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  /* ---------- Cytoscape ---------- */
+
+  cytoscape.use(cytoscapeFcose);
+
+  // Edge width is logarithmic; otherwise one backup job dwarfs everything.
+  const scale = { logMin: 0, logMax: 1 };
+
+  function edgeWidth(ele) {
+    const b = Math.log10(Number(ele.data('bytes')) + 1);
+    const span = scale.logMax - scale.logMin;
+    const t = span > 0 ? (b - scale.logMin) / span : 0.5;
+    return 1.6 + 8 * Math.min(1, Math.max(0, t));
+  }
+
+  function volumeSize(ele, base, span) {
+    const total = Number(ele.data('bytesIn')) + Number(ele.data('bytesOut'));
+    const t = Math.log10(total + 1) / 12;
+    return base + span * Math.min(1, Math.max(0, t));
+  }
+
+  function groupWidth(ele) {
+    const label = String(ele.data('display') || '');
+    return Math.max(volumeSize(ele, 70, 60), label.length * 7.2 + 26);
+  }
+
+  function groupHeight(ele) {
+    return volumeSize(ele, 34, 18);
+  }
+
+  function deviceSize(ele) {
+    return volumeSize(ele, 22, 40);
+  }
+
+  function buildStyle() {
+    const fg = cssVar('--fg');
+    const bg = cssVar('--bg');
+    const accent = cssVar('--accent');
+    const edge = cssVar('--edge');
+    const edgeStrong = cssVar('--edge-strong');
+
+    return [
+      {
+        selector: 'node',
+        style: {
+          'label': 'data(display)',
+          // No text outline: a halo around the glyphs is what makes labels
+          // hard to read. Solid colour on a solid background instead.
+          'color': fg,
+          'font-size': 11,
+          'text-valign': 'center',
+          'text-halign': 'center',
+          'text-wrap': 'none',
+        },
+      },
+      {
+        selector: 'node[kind = "group"]',
+        style: {
+          'shape': 'round-rectangle',
+          'width': groupWidth,
+          'height': groupHeight,
+          'background-color': cssVar('--group-fill'),
+          'border-width': 2,
+          'border-color': accent,
+          'font-size': 12,
+          'font-weight': 600,
+        },
+      },
+      {
+        selector: 'node[kind = "group"][?auto]',
+        style: { 'border-color': cssVar('--auto'), 'border-style': 'dashed' },
+      },
+      {
+        selector: 'node[kind = "group"][scope = "external"]',
+        style: { 'border-color': cssVar('--external') },
+      },
+      {
+        // A bubble per site or role. No fill, so the edges crossing it stay
+        // readable; the dashed rim and the label do the grouping.
+        selector: 'node[kind = "cluster"]',
+        style: {
+          'shape': 'round-rectangle',
+          'corner-radius': 60,
+          'background-opacity': 0.14,
+          'background-color': cssVar('--accent'),
+          'border-width': 1.5,
+          'border-style': 'dashed',
+          'border-color': cssVar('--border-strong'),
+          'padding': 46,
+          'text-valign': 'top',
+          'text-halign': 'center',
+          'text-margin-y': -12,
+          'font-size': 17,
+          'font-weight': 700,
+          'color': cssVar('--fg-muted'),
+          'text-transform': 'uppercase',
+          // Bubble names must survive zooming out - they are the orientation.
+          'min-zoomed-font-size': 0,
+        },
+      },
+      {
+        selector: 'node[kind = "cluster"][clusterKind = "role"]',
+        style: { 'border-color': cssVar('--server'), 'background-color': cssVar('--server'), 'font-size': 14 },
+      },
+      {
+        selector: 'node[kind = "group"][?expanded]',
+        style: {
+          'background-color': cssVar('--group-fill-open'),
+          // Fully opaque: an expanded group is busy enough without the edges
+          // that merely pass behind it showing through.
+          'background-opacity': 1,
+          'border-width': 1.5,
+          'border-color': cssVar('--border-strong'),
+          'text-valign': 'top',
+          'text-halign': 'center',
+          'text-margin-y': -8,
+          'padding': 34,
+        },
+      },
+      {
+        selector: 'node[kind = "device"]',
+        style: {
+          'shape': 'ellipse',
+          'width': deviceSize,
+          'height': deviceSize,
+          'background-color': cssVar('--client'),
+          'border-width': 1,
+          'border-color': bg,
+          'text-valign': 'bottom',
+          'text-margin-y': 3,
+          'font-size': 10,
+          // Device labels sit on the canvas, so they get a solid plate
+          // instead of an outline.
+          'text-background-color': bg,
+          'text-background-opacity': 1,
+          'text-background-shape': 'roundrectangle',
+          'text-background-padding': 2,
+        },
+      },
+      {
+        selector: 'node[kind = "device"][role = "server"]',
+        style: { 'background-color': cssVar('--server'), 'shape': 'round-diamond', 'font-weight': 600 },
+      },
+      {
+        selector: 'node[kind = "device"][scope = "external"]',
+        style: { 'background-color': cssVar('--external') },
+      },
+      {
+        // A subnet represented by a single device: no hull, but a rim as a
+        // hint that a whole network stands behind it.
+        selector: 'node[?solo]',
+        style: { 'border-width': 2, 'border-color': cssVar('--border-strong'), 'font-weight': 600 },
+      },
+      {
+        selector: 'edge',
+        style: {
+          'curve-style': 'bezier',
+          'width': edgeWidth,
+          'line-color': edge,
+          'target-arrow-color': edge,
+          'target-arrow-shape': 'triangle',
+          'arrow-scale': 0.85,
+          'font-size': 10,
+          'font-weight': 600,
+          'color': fg,
+          'text-rotation': 'autorotate',
+          'text-background-color': bg,
+          'text-background-opacity': 1,
+          'text-background-shape': 'roundrectangle',
+          'text-background-padding': 3,
+          // Lift the label off the line instead of striking it through.
+          'text-margin-y': -9,
+          'min-zoomed-font-size': 6,
+          'opacity': 0.9,
+        },
+      },
+      { selector: 'edge[?showLabel]', style: { 'label': 'data(label)' } },
+      // Hovering an edge or selecting it shows its service. Hovering a node
+      // only highlights: labelling every incident edge makes the text flicker
+      // as the mouse crosses a hub.
+      { selector: 'edge.labelled, edge:selected', style: { 'label': 'data(label)' } },
+      {
+        selector: 'edge.highlight, edge:selected',
+        style: {
+          'line-color': edgeStrong,
+          'target-arrow-color': edgeStrong,
+          'opacity': 1,
+          'z-index': 10,
+        },
+      },
+      // Cytoscape draws a grey halo under the cursor while the background is
+      // pressed. It adds nothing here.
+      { selector: 'core', style: { 'active-bg-opacity': 0, 'active-bg-size': 0 } },
+      { selector: 'node:selected', style: { 'border-width': 3, 'border-color': cssVar('--warn') } },
+      {
+        selector: 'edge:selected',
+        style: { 'line-color': cssVar('--warn'), 'target-arrow-color': cssVar('--warn') },
+      },
+    ];
+  }
+
+  // Cytoscape caches rendered elements at quantised zoom levels and scales
+  // the bitmap in between, which softens labels below zoom 1. A higher ratio
+  // gives that downscale a sharper source; past 3 it only costs memory.
+  const TEXTURE_RATIO = Math.min(3, (window.devicePixelRatio || 1) * 2);
+
+  const cy = cytoscape({
+    container: el.cy,
+    minZoom: 0.05,
+    maxZoom: 4,
+    pixelRatio: TEXTURE_RATIO,
+    style: buildStyle(),
+  });
+  window.cyInstance = cy;
+
+  const layoutOptions = (randomize) => ({
+    name: 'fcose',
+    // 'proof' costs several hundred milliseconds per expand for no visible
+    // gain here.
+    quality: 'default',
+    randomize,
+    animate: false,
+    fit: true,
+    padding: 45,
+    nodeDimensionsIncludeLabels: true,
+    uniformNodeDimensions: false,
+    packComponents: true,
+    nodeRepulsion: 22000,
+    idealEdgeLength: (edge) =>
+      edge.source().isChild() && edge.target().isChild() ? 130 : 220,
+    edgeElasticity: 0.25,
+    gravity: 0.25,
+    gravityCompound: 1.5,
+    gravityRangeCompound: 1.2,
+    nestingFactor: 0.1,
+    numIter: 1500,
+  });
+
+  function capZoom() {
+    if (cy.zoom() <= MAX_FIT_ZOOM) return;
+    cy.zoom({ level: MAX_FIT_ZOOM, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+    cy.center();
+  }
+
+  /* ---------- Rings ---------- */
+
+  // Move a node. For a compound the children have to move, because the
+  // parent's position is derived from them.
+  function moveNode(node, x, y) {
+    if (!node.isParent()) {
+      node.position({ x, y });
+      return;
+    }
+    const p = node.position();
+    const dx = x - p.x;
+    const dy = y - p.y;
+    node.descendants().forEach((child) => {
+      if (child.isParent()) return;
+      const cp = child.position();
+      child.position({ x: cp.x + dx, y: cp.y + dy });
+    });
+  }
+
+  // Angles stay put as long as the ring holds the same members. Only when a
+  // node joins or leaves are they recomputed from the current layout - so
+  // expanding a group moves that group, not the whole ring.
+  function ringAngles(name, set, cx, cy0) {
+    const members = set.map((n) => n.id()).sort();
+    const key = members.join('|');
+    const cached = state.ringAngles.get(name);
+    if (cached && cached.key === key) return cached.angles;
+
+    const sorted = set.toArray().sort((a, b) => angleOf(a, cx, cy0) - angleOf(b, cx, cy0));
+    const angles = new Map();
+    sorted.forEach((n, idx) => {
+      // With only a few nodes keep the angle the layout gave them - an even
+      // spread would drag two nodes to opposite sides for nothing.
+      angles.set(n.id(), sorted.length >= 4
+        ? (idx / sorted.length) * 2 * Math.PI
+        : angleOf(n, cx, cy0));
+    });
+    state.ringAngles.set(name, { key, angles });
+    return angles;
+  }
+
+  // fcose places compounds by nesting forces but does not guarantee that
+  // sibling boxes stay apart, and more iterations do not fix it. Overlapping
+  // boxes are pushed apart afterwards along the axis of least penetration.
+  // Only pairs with at least one compound; separating plain devices would
+  // fight the layout.
+  const SEPARATION_PASSES = 14;
+  const SEPARATION_PAD = 26;
+
+  // Only sibling groups containing a compound are worth scanning; a parent
+  // of 45 devices would otherwise cost a thousand pair checks per pass.
+  function compoundSiblings() {
+    const groups = new Map();
+    cy.nodes().forEach((n) => {
+      const key = n.isChild() ? n.parent().id() : '';
+      if (!groups.has(key)) groups.set(key, { any: false, nodes: [] });
+      const g = groups.get(key);
+      g.nodes.push(n);
+      if (n.isParent()) g.any = true;
+    });
+    const out = [];
+    for (const g of groups.values()) {
+      if (g.any && g.nodes.length > 1) out.push(g.nodes);
+    }
+    return out;
+  }
+
+  function separateCompounds() {
+    const groups = compoundSiblings();
+    for (let pass = 0; pass < SEPARATION_PASSES; pass++) {
+      let moved = false;
+      for (const siblings of groups) {
+        for (let i = 0; i < siblings.length; i++) {
+          for (let j = i + 1; j < siblings.length; j++) {
+            const a = siblings[i];
+            const b = siblings[j];
+            if (!a.isParent() && !b.isParent()) continue;
+            if (pushApart(a, b)) moved = true;
+          }
+        }
+      }
+      if (!moved) return;
+    }
+  }
+
+  function pushApart(a, b) {
+    const A = a.boundingBox();
+    const B = b.boundingBox();
+    const dx = Math.min(A.x2, B.x2) - Math.max(A.x1, B.x1);
+    const dy = Math.min(A.y2, B.y2) - Math.max(A.y1, B.y1);
+    if (dx <= 0 || dy <= 0) return false;
+
+    const pa = a.position();
+    const pb = b.position();
+    if (dx < dy) {
+      const shift = (dx + SEPARATION_PAD) / 2;
+      const dir = (A.x1 + A.x2) <= (B.x1 + B.x2) ? -1 : 1;
+      moveNode(a, pa.x + dir * shift, pa.y);
+      moveNode(b, pb.x - dir * shift, pb.y);
+    } else {
+      const shift = (dy + SEPARATION_PAD) / 2;
+      const dir = (A.y1 + A.y2) <= (B.y1 + B.y2) ? -1 : 1;
+      moveNode(a, pa.x, pa.y + dir * shift);
+      moveNode(b, pb.x, pb.y - dir * shift);
+    }
+    return true;
+  }
+
+  function angleOf(node, cx, cy0) {
+    const p = node.position();
+    return Math.atan2(p.y - cy0, p.x - cx);
+  }
+
+  function extentOf(nodes) {
+    let max = 0;
+    nodes.forEach((n) => { max = Math.max(max, Math.max(n.width(), n.height()) / 2); });
+    return max;
+  }
+
+  // Arrange the rings from the inside out. The innermost ring keeps whatever
+  // the layout produced - forcing it onto a circle as well would throw away
+  // the structure the layout found. Every outer ring lands on a circle, in
+  // the angular order the layout gave it, so short edges stay short.
+  function arrangeRings() {
+    state.ringGeometry = null;
+    if (!state.rings.length) {
+      drawRings();
+      return;
+    }
+
+    const tops = cy.nodes().filter((n) => !n.isChild());
+    const byRing = state.rings.map((r) => tops.filter((n) => n.data('ring') === r.name));
+    if (byRing.every((set) => set.length === 0)) {
+      drawRings();
+      return;
+    }
+
+    const inner = byRing[0].length ? byRing[0] : tops;
+    const bb = inner.boundingBox();
+    const cx = (bb.x1 + bb.x2) / 2;
+    const cy0 = (bb.y1 + bb.y2) / 2;
+
+    let radius = 0;
+    inner.forEach((n) => {
+      const p = n.position();
+      radius = Math.max(radius, Math.hypot(p.x - cx, p.y - cy0) + Math.max(n.width(), n.height()) / 2);
+    });
+
+    const geometry = [{ name: state.rings[0].name, r: radius + 30, internet: !state.rings[0].internal }];
+
+    for (let i = 1; i < byRing.length; i++) {
+      const set = byRing[i];
+      if (set.length === 0) continue;
+
+      let circumference = 0;
+      set.forEach((n) => { circumference += Math.max(n.width(), 90) + 70; });
+      const ring = Math.max(radius + extentOf(set) + 90, circumference / (2 * Math.PI));
+
+      const angles = ringAngles(state.rings[i].name, set, cx, cy0);
+      set.forEach((n) => {
+        const a = angles.get(n.id());
+        moveNode(n, cx + ring * Math.cos(a), cy0 + ring * Math.sin(a));
+      });
+
+      geometry.push({ name: state.rings[i].name, r: ring, internet: !state.rings[i].internal });
+      radius = ring + extentOf(set);
+    }
+
+    state.ringGeometry = { cx, cy: cy0, rings: geometry };
+    cy.fit(undefined, 50);
+    capZoom();
+    drawRings();
+  }
+
+  // Draw the rings as an SVG below the graph and label each circle.
+  function drawRings() {
+    const g = state.ringGeometry;
+    if (!g) {
+      el.rings.innerHTML = '';
+      return;
+    }
+    const z = cy.zoom();
+    const pan = cy.pan();
+    const cx = g.cx * z + pan.x;
+    const cy0 = g.cy * z + pan.y;
+
+    el.rings.innerHTML = g.rings.map((ring) => {
+      const r = ring.r * z;
+      const cls = ring.internet ? ' class="internet"' : '';
+      return `<circle${cls} cx="${cx.toFixed(1)}" cy="${cy0.toFixed(1)}" r="${r.toFixed(1)}"></circle>` +
+        `<text x="${cx.toFixed(1)}" y="${(cy0 - r - 8).toFixed(1)}">${escapeHTML(ring.name)}</text>`;
+    }).join('');
+  }
+
+  cy.on('viewport', drawRings);
+  window.addEventListener('resize', () => {
+    cy.resize();
+    drawRings();
+  });
+
+  /* ---------- Parameters and loading ---------- */
+
+  function currentParams() {
+    const p = new URLSearchParams();
+    const q = el.search.value.trim();
+    if (q) p.set('q', q);
+    if (el.dir.value !== 'any') p.set('dir', el.dir.value);
+    const port = el.port.value.trim();
+    if (port) p.set('port', port);
+    const expr = el.filter.value.trim();
+    if (expr) p.set('filter', expr);
+    p.set('window', el.window.value);
+    if (state.ringMode !== 'scope') p.set('rings', state.ringMode);
+    if (state.clusterMode !== 'site') p.set('cluster', state.clusterMode);
+    if (state.expanded.size) p.set('expanded', [...state.expanded].join(','));
+    return p;
+  }
+
+  function readURLState() {
+    const p = new URLSearchParams(location.search);
+    if (p.has('q')) el.search.value = p.get('q');
+    if (p.has('port')) el.port.value = p.get('port');
+    if (p.has('filter')) {
+      el.filter.value = p.get('filter');
+      el.advanced.open = true;
+    }
+    for (const [input, key] of [[el.dir, 'dir'], [el.window, 'window']]) {
+      const want = p.get(key);
+      if (want && [...input.options].some((o) => o.value === want)) input.value = want;
+    }
+    const rings = p.get('rings');
+    if (rings && [...el.ringMode.options].some((o) => o.value === rings)) state.ringMode = rings;
+    el.ringMode.value = state.ringMode;
+    const cluster = p.get('cluster');
+    if (cluster && [...el.clusterMode.options].some((o) => o.value === cluster)) state.clusterMode = cluster;
+    el.clusterMode.value = state.clusterMode;
+    for (const name of (p.get('expanded') || '').split(',')) {
+      if (name) state.expanded.add(name);
+    }
+  }
+
+  function writeURLState() {
+    const query = currentParams().toString();
+    history.replaceState(null, '', query ? '?' + query : location.pathname);
+  }
+
+  async function reload(opts = {}) {
+    const seq = ++state.requestSeq;
+    state.inFlight = true;
+    el.spinner.hidden = false;
+    try {
+      const params = currentParams();
+      const tableQuery = tableParams().toString();
+      const needTable = state.tableOpen && tableQuery !== state.lastTableQuery;
+      const requests = [fetch('/api/graph?' + params, { headers: { Accept: 'application/json' } })];
+      if (needTable) requests.push(fetch('/api/flows?' + tableQuery));
+
+      const [graphRes, flowsRes] = await Promise.all(requests);
+      const graph = await graphRes.json();
+      if (seq !== state.requestSeq) return;
+      if (!graphRes.ok) throw new Error(graph.error || graphRes.statusText);
+
+      showFilterError(null);
+      render(graph, opts);
+      showStatus(graph);
+      renderChips();
+      writeURLState();
+
+      if (flowsRes) {
+        const table = await flowsRes.json();
+        if (seq !== state.requestSeq) return;
+        if (!flowsRes.ok) throw new Error(table.error || flowsRes.statusText);
+        state.rows = table.rows || [];
+        state.lastTableQuery = tableQuery;
+        renderTable(table);
+      }
+    } catch (err) {
+      if (seq !== state.requestSeq) return;
+      if (err.message.startsWith('filter:')) {
+        showFilterError(err.message.replace(/^filter:\s*/, ''));
+      } else {
+        el.status.textContent = 'Error: ' + err.message;
+        el.status.classList.add('error');
+        toast(err.message, 'error');
+      }
+    } finally {
+      if (seq === state.requestSeq) {
+        state.inFlight = false;
+        el.spinner.hidden = true;
+        state.nextRefresh = Date.now() + REFRESH_MS;
+      }
+    }
+  }
+
+  /* ---------- Rendering the graph ---------- */
+
+  function nodeDisplay(n) {
+    if (n.kind === 'group') {
+      if (n.expanded) return '▾ ' + n.label;
+      return '▸ ' + n.label + (n.devices ? '  ·  ' + n.devices : '');
+    }
+    return n.label;
+  }
+
+  // data() merges, so a field left out keeps its previous value. Every field
+  // is set explicitly.
+  const NODE_DEFAULTS = {
+    parent: null, expanded: false, auto: false, solo: false, devices: 0,
+    role: '', ports: [], addr: '', peers: 0, bytesIn: 0, bytesOut: 0,
+    scope: 'internal', ring: '', site: '', netRole: '', clusterKind: '',
+  };
+
+  function toElements(graph) {
+    const nodes = graph.nodes.map((n) => ({
+      group: 'nodes',
+      data: Object.assign({}, NODE_DEFAULTS, n, { display: nodeDisplay(n) }),
+    }));
+
+    // One label per bundle: a device is folded onto its group, so many
+    // clients talking the same service to one server share a single label.
+    const parentOf = new Map();
+    for (const n of graph.nodes) parentOf.set(n.id, n.kind === 'device' ? n.parent : n.id);
+    const bundleKey = (e) =>
+      (parentOf.get(e.source) || e.source) + '>' + (parentOf.get(e.target) || e.target) + '|' + e.label;
+
+    const seen = new Set();
+    let labelled = 0;
+    const edges = graph.edges.map((e) => {
+      let show;
+      if (state.labelMode === 'all') {
+        show = true;
+      } else if (state.labelMode === 'none') {
+        show = false;
+      } else {
+        const key = bundleKey(e);
+        show = labelled < LABELLED_EDGES && !seen.has(key);
+        if (show) seen.add(key);
+      }
+      if (show) labelled++;
+      return { group: 'edges', data: Object.assign({}, e, { showLabel: show }) };
+    });
+    return { nodes, edges };
+  }
+
+  // New nodes are seeded from the previous positions so expanding does not
+  // scatter the graph: devices start where their group node stood, a
+  // collapsed group at the centroid of the devices it replaces.
+  function positionSnapshot() {
+    const pos = new Map();
+    const byGroup = new Map();
+    cy.nodes().forEach((n) => {
+      const p = n.position();
+      pos.set(n.id(), { x: p.x, y: p.y });
+      if (n.data('kind') === 'device') {
+        const g = n.data('group');
+        if (!byGroup.has(g)) byGroup.set(g, []);
+        byGroup.get(g).push(p);
+      }
+    });
+    return { pos, byGroup };
+  }
+
+  function seedPosition(data, snap) {
+    if (data.kind === 'device') {
+      const parent = snap.pos.get('grp:' + data.group);
+      if (parent) {
+        // Spread them a little, otherwise they all start on one point and the
+        // layout has no gradient to work with.
+        return { x: parent.x + (Math.random() - 0.5) * 90, y: parent.y + (Math.random() - 0.5) * 90 };
+      }
+      return null;
+    }
+    const members = snap.byGroup.get(data.group);
+    if (!members || !members.length) return null;
+    let x = 0, y = 0;
+    for (const p of members) {
+      x += p.x;
+      y += p.y;
+    }
+    return { x: x / members.length, y: y / members.length };
+  }
+
+  function render(graph, opts) {
+    const { nodes, edges } = toElements(graph);
+    const snap = positionSnapshot();
+    state.expandable = graph.meta.expandable || [];
+    state.rings = graph.meta.rings || [];
+
+    const byteValues = graph.edges.map((e) => Math.log10(e.bytes + 1));
+    scale.logMin = byteValues.length ? Math.min(...byteValues) : 0;
+    scale.logMax = byteValues.length ? Math.max(...byteValues) : 1;
+
+    const signature = nodes.map((n) => n.data.id).sort().join('|');
+    const structureChanged = signature !== state.lastSignature;
+    state.lastSignature = signature;
+
+    const wanted = new Set([...nodes, ...edges].map((e) => e.data.id));
+
+    cy.batch(() => {
+      cy.elements().forEach((ele) => {
+        if (!wanted.has(ele.id())) cy.remove(ele);
+      });
+      // Groups first, then devices: a child needs its parent.
+      for (const n of nodes) upsert(n, snap);
+      for (const e of edges) upsert(e);
+    });
+
+    if (structureChanged || opts.relayout) {
+      const randomize = state.firstLayout || opts.randomize;
+      state.firstLayout = false;
+      const layout = cy.layout(layoutOptions(randomize));
+      layout.one('layoutstop', () => {
+        separateCompounds();
+        arrangeRings();
+        capZoom();
+      });
+      layout.run();
+    } else {
+      drawRings();
+    }
+    refreshDetails();
+  }
+
+  function upsert(def, snap) {
+    const existing = cy.getElementById(def.data.id);
+    if (existing.nonempty()) {
+      const want = def.data.parent || null;
+      const have = existing.isChild() ? existing.parent().id() : null;
+      existing.data(def.data);
+      // data() does not re-parent; a node that gains or loses a parent has to
+      // be moved explicitly.
+      if (def.group === 'nodes' && want !== have) existing.move({ parent: want });
+      return cy.getElementById(def.data.id);
+    }
+    if (snap && def.group === 'nodes') {
+      const seed = seedPosition(def.data, snap);
+      if (seed) return cy.add(Object.assign({}, def, { position: seed }));
+    }
+    return cy.add(def);
+  }
+
+  function renderChips() {
+    const open = [...state.expanded].sort();
+    el.chips.hidden = open.length === 0;
+    el.chips.innerHTML = open.length === 0 ? '' :
+      '<span class="chip-label">Expanded</span>' +
+      open.map((g) => `<button type="button" class="chip" data-group="${escapeHTML(g)}">${escapeHTML(g)}</button>`).join('');
+  }
+
+  function showStatus(graph) {
+    const m = graph.meta;
+    el.status.classList.remove('error');
+    let text = `${formatCount(m.nodes)} nodes · ${formatCount(m.edges)} edges · ` +
+      `${formatBytes(m.totalBytes)} · ${m.queryMillis} ms`;
+    if (m.sampled > 1) text += ` · sampled 1:${m.sampled}`;
+    el.status.textContent = text;
+    if (m.truncated) toast('View truncated – narrow the filter', 'warn');
+    else hideToast();
+  }
+
+  function showFilterError(message) {
+    el.filterError.hidden = !message;
+    el.filterError.textContent = message || '';
+    el.filter.classList.toggle('invalid', Boolean(message));
+    if (message) el.advanced.open = true;
+  }
+
+  // Ctrl+Enter applies, like Akvorado's filter box. Plain Enter inserts a
+  // newline, because a long expression wants to be readable.
+  el.filter.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+      ev.preventDefault();
+      reload({ relayout: true });
+    }
+  });
+
+  el.filter.addEventListener('change', () => reload({ relayout: true }));
+
+  el.filterHelpToggle.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    el.filterHelp.hidden = !el.filterHelp.hidden;
+  });
+
+  let toastTimer = null;
+  function toast(msg, kind) {
+    el.toast.textContent = msg;
+    el.toast.className = 'toast' + (kind ? ' ' + kind : '');
+    el.toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, 6000);
+  }
+  function hideToast() {
+    el.toast.hidden = true;
+  }
+
+  /* ---------- Details and focus ---------- */
+
+  function refreshDetails() {
+    const sel = cy.$(':selected');
+    if (sel.length === 0) {
+      el.details.innerHTML =
+        '<h2>Details</h2><p class="muted">Click a node or an edge. Right-click for actions.</p>';
+      return;
+    }
+    const ele = sel[0];
+    el.details.innerHTML = ele.isNode() ? nodeDetails(ele.data()) : edgeDetails(ele.data());
+  }
+
+  function focusButton(label, filter, title) {
+    return `<button type="button" data-focus='${escapeHTML(JSON.stringify(filter))}'` +
+      (title ? ` title="${escapeHTML(title)}"` : '') + `>${escapeHTML(label)}</button>`;
+  }
+
+  function nodeDetails(d) {
+    const rows = [];
+    if (d.kind === 'cluster') {
+      rows.push(['Type', d.clusterKind === 'role' ? 'Role bubble' : 'Site bubble']);
+    } else if (d.kind === 'group') {
+      rows.push(['Type', d.auto ? 'Group (auto /24)' : 'Group']);
+      if (d.devices) rows.push(['Devices', formatCount(d.devices)]);
+    } else if (d.kind === 'device') {
+      rows.push(['Group', escapeHTML(d.group)]);
+      if (d.addr && d.addr !== d.label) rows.push(['Address', escapeHTML(d.addr)]);
+    }
+    if (d.site) rows.push(['Site', escapeHTML(d.site)]);
+    if (d.netRole) rows.push(['Network role', escapeHTML(d.netRole)]);
+    if (d.ring) rows.push(['Ring', escapeHTML(d.ring)]);
+    rows.push(['Bytes in', formatBytes(d.bytesIn)]);
+    rows.push(['Bytes out', formatBytes(d.bytesOut)]);
+    rows.push(['Peers', formatCount(d.peers)]);
+
+    let html = `<h2>Details</h2><h3>${escapeHTML(d.label)}</h3>`;
+    if (d.role) html += `<span class="tag ${d.role}">${d.role === 'server' ? 'Server' : 'Client'}</span>`;
+    if (d.auto) html += '<span class="tag auto">auto /24</span>';
+    if (d.scope === 'external') html += '<span class="tag external">external</span>';
+    if (d.solo) html += '<span class="tag">only device in its subnet</span>';
+    if (d.ports && d.ports.length) {
+      html += d.ports.map((p) => `<span class="tag">${escapeHTML(p)}</span>`).join('');
+    }
+
+    html += '<div class="focus-actions">';
+    if (d.kind === 'cluster') {
+      html += focusButton('Only ' + d.label, { q: d.label, dir: 'any' },
+        'Filters on the attribute value; works when it also appears in a name');
+    } else if (d.kind === 'device') {
+      html += focusButton('Only this device', { q: d.addr, dir: 'any' });
+      html += focusButton('… as source', { q: d.addr, dir: 'src' });
+      html += focusButton('… as destination', { q: d.addr, dir: 'dst' });
+      html += focusButton('Only ' + d.group, { q: d.group, dir: 'any' }, 'Filter on the subnet');
+    } else {
+      html += focusButton('Only this group', { q: d.group, dir: 'any' });
+      html += focusButton('… as source', { q: d.group, dir: 'src' });
+      html += focusButton('… as destination', { q: d.group, dir: 'dst' });
+    }
+    html += '</div>';
+
+    html += '<dl class="kv">' + rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('') + '</dl>';
+    return html;
+  }
+
+  function edgeDetails(d) {
+    const srcNode = cy.getElementById(d.source);
+    const dstNode = cy.getElementById(d.target);
+    const src = srcNode.data('label') || d.source;
+    const dst = dstNode.data('label') || d.target;
+
+    let html = `<h2>Details</h2><h3>${escapeHTML(src)} → ${escapeHTML(dst)}</h3>`;
+    html += '<div class="focus-actions">';
+    html += focusButton('Only ' + src, { q: srcNode.data('addr') || srcNode.data('group'), dir: 'src' });
+    html += focusButton('Only ' + dst, { q: dstNode.data('addr') || dstNode.data('group'), dir: 'dst' });
+    if (d.services && d.services.length) {
+      html += focusButton('Only ' + d.services[0].name, { port: d.services[0].name });
+    }
+    html += '</div>';
+
+    html += '<dl class="kv">' +
+      `<dt>Bytes</dt><dd>${formatBytes(d.bytes)}</dd>` +
+      `<dt>Packets</dt><dd>${formatCount(d.packets)}</dd>` +
+      `<dt>Flows</dt><dd>${formatCount(d.flows)}</dd>` +
+      '</dl>';
+    if (d.services && d.services.length) {
+      html += '<table class="svc-table"><thead><tr><th>Service</th><th>Port</th><th>Bytes</th></tr></thead><tbody>';
+      html += d.services.map((s) =>
+        `<tr><td>${escapeHTML(s.name)}</td><td>${s.port}</td><td>${formatBytes(s.bytes)}</td></tr>`).join('');
+      html += '</tbody></table>';
+    }
+    return html;
+  }
+
+  function applyFocus(filter) {
+    if ('q' in filter) el.search.value = filter.q || '';
+    if ('dir' in filter) el.dir.value = filter.dir || 'any';
+    if ('port' in filter) el.port.value = filter.port || '';
+    reload({ relayout: true });
+  }
+
+  el.details.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-focus]');
+    if (!btn) return;
+    applyFocus(JSON.parse(btn.dataset.focus));
+  });
+
+  /* ---------- Context menu ---------- */
+
+  let ctxActions = [];
+
+  function closeCtx() {
+    el.ctx.hidden = true;
+    ctxActions = [];
+  }
+
+  function openCtx(x, y, title, items) {
+    ctxActions = items.filter((i) => i !== null);
+    el.ctx.innerHTML = `<div class="ctx-title">${escapeHTML(title)}</div>` +
+      ctxActions.map((item, i) =>
+        item.separator ? '<hr>' : `<button type="button" data-i="${i}">${escapeHTML(item.label)}</button>`,
+      ).join('');
+    el.ctx.hidden = false;
+
+    // Keep the menu inside the viewport.
+    const box = el.ctx.getBoundingClientRect();
+    el.ctx.style.left = Math.min(x, window.innerWidth - box.width - 8) + 'px';
+    el.ctx.style.top = Math.min(y, window.innerHeight - box.height - 8) + 'px';
+  }
+
+  el.ctx.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-i]');
+    if (!btn) return;
+    const item = ctxActions[Number(btn.dataset.i)];
+    closeCtx();
+    if (item && item.run) item.run();
+  });
+
+  document.addEventListener('click', (ev) => {
+    if (!el.ctx.hidden && !ev.target.closest('#ctx-menu')) closeCtx();
+  });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape') closeCtx();
+  });
+  el.cy.addEventListener('contextmenu', (ev) => ev.preventDefault());
+
+  const SEP = { separator: true };
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('Copied: ' + text);
+    } catch {
+      toast('Clipboard not available', 'warn');
+    }
+  }
+
+  function toggleGroup(group) {
+    if (state.expanded.has(group)) state.expanded.delete(group);
+    else state.expanded.add(group);
+    reload({ relayout: true });
+  }
+
+  function nodeMenu(d) {
+    const items = [];
+    if (d.kind === 'cluster') {
+      return [
+        { label: 'Expand every group in here', run: () => expandCluster(d.id) },
+        { label: 'Collapse every group in here', run: () => collapseCluster(d.id) },
+        SEP,
+        { label: 'Copy name', run: () => copyText(d.label) },
+      ];
+    }
+    if (d.kind === 'group') {
+      items.push({
+        label: state.expanded.has(d.group) ? 'Collapse group' : 'Expand group',
+        run: () => toggleGroup(d.group),
+      });
+      items.push(SEP);
+      items.push({ label: 'Only this group', run: () => applyFocus({ q: d.group, dir: 'any' }) });
+      items.push({ label: 'Only as source', run: () => applyFocus({ q: d.group, dir: 'src' }) });
+      items.push({ label: 'Only as destination', run: () => applyFocus({ q: d.group, dir: 'dst' }) });
+      items.push(SEP);
+      items.push({ label: 'Copy group name', run: () => copyText(d.group) });
+    } else {
+      items.push({ label: 'Only this device', run: () => applyFocus({ q: d.addr, dir: 'any' }) });
+      items.push({ label: 'Only as source', run: () => applyFocus({ q: d.addr, dir: 'src' }) });
+      items.push({ label: 'Only as destination', run: () => applyFocus({ q: d.addr, dir: 'dst' }) });
+      items.push(SEP);
+      items.push({ label: 'Only subnet ' + d.group, run: () => applyFocus({ q: d.group, dir: 'any' }) });
+      if (!d.solo) {
+        items.push({ label: 'Collapse ' + d.group, run: () => toggleGroup(d.group) });
+      }
+      items.push(SEP);
+      items.push({ label: 'Copy IP address', run: () => copyText(d.addr) });
+    }
+    items.push({
+      label: 'Show flows in the table',
+      run: () => {
+        applyFocus({ q: d.kind === 'device' ? d.addr : d.group, dir: 'any' });
+        if (!state.tableOpen) setTableOpen(true);
+      },
+    });
+    return items;
+  }
+
+  function edgeMenu(d) {
+    const src = cy.getElementById(d.source);
+    const dst = cy.getElementById(d.target);
+    const srcKey = src.data('addr') || src.data('group');
+    const dstKey = dst.data('addr') || dst.data('group');
+    const items = [
+      { label: 'Only ' + (src.data('label') || srcKey) + ' as source', run: () => applyFocus({ q: srcKey, dir: 'src' }) },
+      { label: 'Only ' + (dst.data('label') || dstKey) + ' as destination', run: () => applyFocus({ q: dstKey, dir: 'dst' }) },
+    ];
+    if (d.services && d.services.length) {
+      items.push(SEP);
+      for (const s of d.services.slice(0, 4)) {
+        items.push({ label: 'Only service ' + s.name, run: () => applyFocus({ port: s.name }) });
+      }
+    }
+    items.push(SEP);
+    items.push({
+      label: 'Show flows in the table',
+      run: () => {
+        applyFocus({ q: srcKey, dir: 'src' });
+        if (!state.tableOpen) setTableOpen(true);
+      },
+    });
+    return items;
+  }
+
+  function backgroundMenu() {
+    return [
+      { label: 'Expand all', run: () => expandAll() },
+      { label: 'Collapse all', run: () => collapseAll() },
+      SEP,
+      { label: 'Fit', run: () => fitView() },
+      {
+        label: 'Re-layout',
+        run: () => {
+          state.ringAngles.clear();
+          reload({ relayout: true, randomize: true });
+        },
+      },
+      SEP,
+      { label: 'Reset filters', run: () => resetFilters() },
+    ];
+  }
+
+  cy.on('cxttap', (ev) => {
+    const pos = ev.originalEvent;
+    const x = pos ? pos.clientX : 0;
+    const y = pos ? pos.clientY : 0;
+    if (ev.target === cy) {
+      openCtx(x, y, 'Graph', backgroundMenu());
+      return;
+    }
+    const d = ev.target.data();
+    if (ev.target.isNode()) openCtx(x, y, d.label, nodeMenu(d));
+    else openCtx(x, y, 'Edge', edgeMenu(d));
+  });
+
+  /* ---------- Flow table ---------- */
+
+  const COLUMNS = [
+    { key: 'srcAddr', label: 'Src IP', link: 'src' },
+    { key: 'srcName', label: 'Src name' },
+    { key: 'srcGroup', label: 'Src group', link: 'src' },
+    { key: 'srcSite', label: 'Src site' },
+    { key: 'srcRole', label: 'Src role' },
+    { key: 'dstAddr', label: 'Dst IP', link: 'dst' },
+    { key: 'dstName', label: 'Dst name' },
+    { key: 'dstGroup', label: 'Dst group', link: 'dst' },
+    { key: 'dstSite', label: 'Dst site' },
+    { key: 'dstRole', label: 'Dst role' },
+    { key: 'port', label: 'Port', num: true },
+    { key: 'service', label: 'Service' },
+    { key: 'proto', label: 'Proto' },
+    { key: 'bytes', label: 'Bytes', num: true, fmt: formatBytes },
+    { key: 'packets', label: 'Packets', num: true, fmt: formatCount },
+    { key: 'flows', label: 'Flows', num: true, fmt: formatCount },
+  ];
+
+  // Rows beyond this stay in memory for sorting and CSV but are kept out of
+  // the DOM, where a few thousand of them cost more than the graph.
+  const MAX_DOM_ROWS = 400;
+
+  const DEFAULT_COLUMNS = ['srcAddr', 'srcGroup', 'dstAddr', 'dstGroup', 'port', 'service', 'bytes', 'flows'];
+
+  if (!Array.isArray(state.columns)) state.columns = DEFAULT_COLUMNS.slice();
+
+  // In group mode the server returns no addresses, so those columns would be
+  // empty - they are replaced by the group columns.
+  const ADDRESS_COLUMNS = ['srcAddr', 'srcName', 'dstAddr', 'dstName'];
+
+  function visible() {
+    let keys = state.columns;
+    if (el.tableMode.value === 'group') {
+      keys = keys.filter((k) => !ADDRESS_COLUMNS.includes(k));
+      for (const k of ['srcGroup', 'dstGroup']) {
+        if (!keys.includes(k)) keys = [k].concat(keys);
+      }
+    }
+    return COLUMNS.filter((c) => keys.includes(c.key));
+  }
+
+  function tableParams() {
+    const p = currentParams();
+    p.set('by', el.tableMode.value);
+    // Which groups are expanded only matters for by=view. Dropping it
+    // elsewhere keeps the parameter string stable, so expanding a group does
+    // not drag a full table reload along with it.
+    if (el.tableMode.value !== 'view') p.delete('expanded');
+    return p;
+  }
+
+  function renderColumnMenu() {
+    el.colMenu.innerHTML = COLUMNS.map((c) =>
+      `<label><input type="checkbox" value="${c.key}"${state.columns.includes(c.key) ? ' checked' : ''}>` +
+      `<span>${escapeHTML(c.label)}</span></label>`).join('');
+  }
+
+  function sortRows(rows) {
+    const { key, desc } = state.sort;
+    const col = COLUMNS.find((c) => c.key === key);
+    const out = rows.slice();
+    out.sort((a, b) => {
+      const av = a[key], bv = b[key];
+      let cmp;
+      if (col && (col.num || typeof av === 'number')) cmp = (av || 0) - (bv || 0);
+      else cmp = String(av || '').localeCompare(String(bv || ''), 'en');
+      return desc ? -cmp : cmp;
+    });
+    return out;
+  }
+
+  function renderTable(table) {
+    const cols = visible();
+    if (table && table.meta) {
+      const m = table.meta;
+      el.tableCount.textContent =
+        `${formatCount(m.rows)} rows · ${formatBytes(m.totalBytes)}` + (m.truncated ? ' · truncated' : '');
+    }
+
+    el.flowsHead.innerHTML = '<tr>' + cols.map((c) => {
+      const active = state.sort.key === c.key;
+      const arrow = active ? `<span class="arrow">${state.sort.desc ? '▼' : '▲'}</span>` : '';
+      return `<th data-key="${c.key}"${c.num ? ' class="num"' : ''}>${escapeHTML(c.label)} ${arrow}</th>`;
+    }).join('') + '</tr>';
+
+    const all = sortRows(state.rows);
+    const rows = all.slice(0, MAX_DOM_ROWS);
+    if (rows.length === 0) {
+      el.flowsBody.innerHTML =
+        `<tr><td colspan="${cols.length}" class="table-empty">No flows in this window.</td></tr>`;
+      return;
+    }
+
+    const cell = (row, c) => {
+      const raw = row[c.key];
+      const text = c.fmt ? c.fmt(raw) : String(raw ?? '');
+      const cls = c.num ? ' class="num"' : '';
+      if (c.link && raw) {
+        return `<td${cls}><span class="link" data-q="${escapeHTML(raw)}" data-dir="${c.link}">${escapeHTML(text)}</span></td>`;
+      }
+      return `<td${cls}>${escapeHTML(text)}</td>`;
+    };
+
+    let html = '';
+    if (el.groupBy.checked) {
+      // One header row per source subnet, with its total.
+      const groups = new Map();
+      for (const row of rows) {
+        const key = row.srcGroup || '(no group)';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(row);
+      }
+      const ordered = [...groups.entries()].sort((a, b) => sum(b[1], 'bytes') - sum(a[1], 'bytes'));
+      for (const [name, list] of ordered) {
+        html += `<tr class="group-head"><td colspan="${cols.length}">` +
+          `${escapeHTML(name)} <span class="sub">· ${formatCount(list.length)} rows · ` +
+          `${formatBytes(sum(list, 'bytes'))}</span></td></tr>`;
+        html += list.map((row) => '<tr class="data">' + cols.map((c) => cell(row, c)).join('') + '</tr>').join('');
+      }
+    } else {
+      html = rows.map((row) => '<tr class="data">' + cols.map((c) => cell(row, c)).join('') + '</tr>').join('');
+    }
+    if (all.length > rows.length) {
+      html += `<tr><td colspan="${cols.length}" class="table-empty">` +
+        `Showing the top ${formatCount(rows.length)} of ${formatCount(all.length)} rows. ` +
+        `Narrow the filter, or use CSV for the full set.</td></tr>`;
+    }
+    el.flowsBody.innerHTML = html;
+  }
+
+  function sum(rows, key) {
+    let total = 0;
+    for (const r of rows) total += Number(r[key]) || 0;
+    return total;
+  }
+
+  async function loadTable() {
+    try {
+      const query = tableParams().toString();
+      const res = await fetch('/api/flows?' + query);
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || res.statusText);
+      state.rows = body.rows || [];
+      state.lastTableQuery = query;
+      renderTable(body);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }
+
+  function setTableOpen(open) {
+    state.tableOpen = open;
+    save('tableOpen', open);
+    el.tablePanel.classList.toggle('open', open);
+    el.tableBtn.setAttribute('aria-expanded', String(open));
+    cy.resize();
+    drawRings();
+    if (open) loadTable();
+  }
+
+  // Drag the handle on the top edge to resize the table.
+  const MIN_TABLE = 120;
+
+  function setTableHeight(px) {
+    const max = Math.max(MIN_TABLE, window.innerHeight - 220);
+    const height = Math.round(Math.min(max, Math.max(MIN_TABLE, px)));
+    state.tableHeight = height;
+    el.tablePanel.style.setProperty('--table-height', height + 'px');
+    cy.resize();
+    drawRings();
+    return height;
+  }
+
+  el.tableResize.addEventListener('pointerdown', (ev) => {
+    if (!state.tableOpen) return;
+    ev.preventDefault();
+    el.tableResize.setPointerCapture(ev.pointerId);
+    const startY = ev.clientY;
+    const startHeight = el.tablePanel.getBoundingClientRect().height;
+
+    const onMove = (move) => setTableHeight(startHeight + (startY - move.clientY));
+    const onUp = () => {
+      el.tableResize.removeEventListener('pointermove', onMove);
+      el.tableResize.removeEventListener('pointerup', onUp);
+      save('tableHeight', state.tableHeight);
+      // Re-fit once at the end, otherwise the graph keeps its old zoom in
+      // the resized canvas.
+      fitView();
+    };
+    el.tableResize.addEventListener('pointermove', onMove);
+    el.tableResize.addEventListener('pointerup', onUp);
+  });
+
+  // Double-click on the handle toggles between the stored size and compact.
+  el.tableResize.addEventListener('dblclick', () => {
+    save('tableHeight', setTableHeight(state.tableHeight > MIN_TABLE + 40 ? MIN_TABLE : 380));
+    fitView();
+  });
+
+  el.tableBtn.addEventListener('click', () => setTableOpen(!state.tableOpen));
+  el.tableMode.addEventListener('change', loadTable);
+  el.groupBy.addEventListener('change', () => renderTable(null));
+
+  el.flowsHead.addEventListener('click', (ev) => {
+    const th = ev.target.closest('th[data-key]');
+    if (!th) return;
+    const key = th.dataset.key;
+    if (state.sort.key === key) state.sort.desc = !state.sort.desc;
+    else state.sort = { key, desc: true };
+    renderTable(null);
+  });
+
+  el.flowsBody.addEventListener('click', (ev) => {
+    const link = ev.target.closest('.link');
+    if (!link) return;
+    applyFocus({ q: link.dataset.q, dir: link.dataset.dir });
+  });
+
+  el.colsBtn.addEventListener('click', () => {
+    el.colMenu.hidden = !el.colMenu.hidden;
+    if (!el.colMenu.hidden) renderColumnMenu();
+  });
+
+  el.colMenu.addEventListener('change', (ev) => {
+    const box = ev.target;
+    if (box.checked) {
+      if (!state.columns.includes(box.value)) state.columns.push(box.value);
+    } else {
+      state.columns = state.columns.filter((k) => k !== box.value);
+    }
+    // Keep the canonical column order.
+    state.columns = COLUMNS.map((c) => c.key).filter((k) => state.columns.includes(k));
+    save('columns', state.columns);
+    renderTable(null);
+  });
+
+  document.addEventListener('click', (ev) => {
+    if (!el.colMenu.hidden && !ev.target.closest('.menu')) el.colMenu.hidden = true;
+  });
+
+  el.csv.addEventListener('click', () => {
+    const p = tableParams();
+    p.set('cols', visible().map((c) => c.key).join(','));
+    const a = document.createElement('a');
+    a.href = '/api/flows.csv?' + p.toString();
+    a.download = '';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  });
+
+  /* ---------- Graph interaction ---------- */
+
+  cy.on('tap', 'node[kind = "group"]', (ev) => {
+    ev.target.select();
+    toggleGroup(ev.target.data('group'));
+  });
+
+  cy.on('dbltap', 'node[kind = "device"]', (ev) => {
+    const group = ev.target.data('group');
+    if (!state.expanded.delete(group)) return;
+    reload({ relayout: true });
+  });
+
+  cy.on('select unselect', () => refreshDetails());
+  // Dim every edge that does not touch the hovered node, so the arrows
+  // crossing an expanded group are distinguishable from those ending in it.
+  cy.on('mouseover', 'node', (ev) => {
+    const own = ev.target.union(ev.target.descendants()).connectedEdges();
+    own.addClass('highlight');
+    cy.edges().difference(own).addClass('dim');
+  });
+
+  cy.on('mouseout', 'node', () => {
+    cy.edges().removeClass('highlight').removeClass('dim');
+  });
+
+  cy.on('mouseover', 'edge', (ev) => ev.target.addClass('labelled'));
+  cy.on('mouseout', 'edge', (ev) => ev.target.removeClass('labelled'));
+
+  /* ---------- Controls ---------- */
+
+  // Expand or collapse everything inside one bubble.
+  function expandCluster(id) {
+    const groups = cy.getElementById(id).descendants('[kind = "group"]');
+    groups.forEach((n) => state.expanded.add(n.data('group')));
+    reload({ relayout: true });
+  }
+
+  function collapseCluster(id) {
+    const groups = cy.getElementById(id).descendants('[kind = "group"]');
+    groups.forEach((n) => state.expanded.delete(n.data('group')));
+    reload({ relayout: true });
+  }
+
+  function expandAll() {
+    for (const g of state.expandable) state.expanded.add(g);
+    reload({ relayout: true });
+  }
+
+  function collapseAll() {
+    state.expanded.clear();
+    reload({ relayout: true });
+  }
+
+  function fitView() {
+    cy.fit(undefined, 50);
+    capZoom();
+    drawRings();
+  }
+
+  function resetFilters() {
+    el.form.reset();
+    el.filter.value = '';
+    showFilterError(null);
+    el.auto.checked = state.auto;
+    el.ringMode.value = state.ringMode;
+    el.clusterMode.value = state.clusterMode;
+    el.labelMode.value = state.labelMode;
+    state.expanded.clear();
+    renderChips();
+    reload({ relayout: true });
+  }
+
+  el.form.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    reload({ relayout: true });
+  });
+
+  const debounced = new WeakMap();
+  for (const input of [el.search, el.port]) {
+    input.addEventListener('input', () => {
+      clearTimeout(debounced.get(input));
+      debounced.set(input, setTimeout(() => reload({ relayout: true }), 400));
+    });
+  }
+
+  for (const input of [el.dir, el.window]) {
+    input.addEventListener('change', () => reload({ relayout: true }));
+  }
+
+  el.ringMode.addEventListener('change', () => {
+    state.ringMode = el.ringMode.value;
+    save('ringMode', state.ringMode);
+    state.ringAngles.clear();
+    reload({ relayout: true });
+  });
+
+  el.labelMode.addEventListener('change', () => {
+    state.labelMode = el.labelMode.value;
+    save('labelMode', state.labelMode);
+    reload({});
+  });
+
+  el.clusterMode.addEventListener('change', () => {
+    state.clusterMode = el.clusterMode.value;
+    save('clusterMode', state.clusterMode);
+    state.ringAngles.clear();
+    reload({ relayout: true, randomize: true });
+  });
+
+  el.reset.addEventListener('click', resetFilters);
+  el.collapseAll.addEventListener('click', collapseAll);
+  el.expandAll.addEventListener('click', expandAll);
+  el.fit.addEventListener('click', fitView);
+  el.relayout.addEventListener('click', () => {
+    state.ringAngles.clear();
+    reload({ relayout: true, randomize: true });
+  });
+
+  el.chips.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button.chip');
+    if (!btn) return;
+    state.expanded.delete(btn.dataset.group);
+    reload({ relayout: true });
+  });
+
+  el.theme.addEventListener('click', () => {
+    state.theme = effectiveTheme() === 'light' ? 'dark' : 'light';
+    save('theme', state.theme);
+    applyTheme();
+  });
+
+  el.auto.addEventListener('change', () => {
+    state.auto = el.auto.checked;
+    state.nextRefresh = Date.now() + REFRESH_MS;
+    if (!state.auto) el.countdown.textContent = '';
+  });
+
+  setInterval(() => {
+    if (!state.auto) return;
+    const left = Math.max(0, state.nextRefresh - Date.now());
+    el.countdown.textContent = '· ' + Math.ceil(left / 1000) + ' s';
+    if (left === 0 && !state.inFlight) reload({});
+  }, 1000);
+
+  /* ---------- Start ---------- */
+
+  async function boot() {
+    applyTheme();
+    el.ringMode.value = state.ringMode;
+    el.clusterMode.value = state.clusterMode;
+    el.labelMode.value = state.labelMode;
+    el.tablePanel.classList.toggle('open', state.tableOpen);
+    el.tableBtn.setAttribute('aria-expanded', String(state.tableOpen));
+    setTableHeight(state.tableHeight);
+    renderColumnMenu();
+
+    try {
+      const [health, services, filterFields] = await Promise.all([
+        fetch('/api/health').then((r) => r.json()),
+        fetch('/api/services').then((r) => r.json()),
+        fetch('/api/filter/fields').then((r) => r.json()),
+      ]);
+      el.filterFields.innerHTML = filterFields
+        .map((f) => `<code title="${escapeHTML(f.kind)}">${escapeHTML(f.name)}</code>`)
+        .join(' ');
+      el.mode.textContent =
+        (health.mode === 'demo' ? 'Demo data' : 'ClickHouse') + ' · v' + health.version;
+      el.services.innerHTML = services
+        .map((s) => `<option value="${escapeHTML(s.name)}">${s.port}</option>`)
+        .join('');
+    } catch {
+      el.mode.textContent = 'Backend unreachable';
+    }
+
+    readURLState();
+    state.nextRefresh = Date.now() + REFRESH_MS;
+    await reload({ relayout: true });
+  }
+
+  boot();
+})();

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Akvarelo">
+  <title>Akvarelo</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#121b27"/>
+      <stop offset="1" stop-color="#0a0f16"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#bg)"/>
+  <circle cx="128" cy="128" r="92" fill="none" stroke="#94a3b8" stroke-opacity=".4"
+          stroke-width="4" stroke-dasharray="10 11" stroke-linecap="round"/>
+  <circle cx="128" cy="128" r="58" fill="none" stroke="#94a3b8" stroke-opacity=".26"
+          stroke-width="3" stroke-dasharray="7 9" stroke-linecap="round"/>
+  <g stroke="#7d8ea8" stroke-width="9" stroke-linecap="round" fill="none">
+    <path d="M96 150 L184 92"/>
+    <path d="M96 150 L178 176"/>
+    <path d="M96 150 L74 64"/>
+  </g>
+  <circle cx="96" cy="150" r="26" fill="#60a5fa"/>
+  <circle cx="184" cy="92" r="18" fill="#34d399"/>
+  <circle cx="178" cy="176" r="16" fill="#fbbf24"/>
+  <circle cx="74" cy="64" r="13" fill="#f0abfc"/>
+</svg>
