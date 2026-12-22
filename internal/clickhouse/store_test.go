@@ -68,7 +68,6 @@ func query() flow.Query {
 
 func TestEndpoint(t *testing.T) {
 	for in, want := range map[string]string{
-		"clickhouse:9000":         "http://clickhouse:8123/",
 		"clickhouse:8123":         "http://clickhouse:8123/",
 		"clickhouse":              "http://clickhouse:8123/",
 		"http://ch.example:8123/": "http://ch.example:8123/",
@@ -262,7 +261,6 @@ func TestPathsAndExporter(t *testing.T) {
 
 	for expr, want := range map[string]int{
 		`Path = "firewall"`:               2,
-		`Path = "fw"`:                     2, // former name
 		`DstGw = "fw" AND SrcGw = "core"`: 2,
 		`gw = "ext"`:                      1,
 		`Exporter = "fw01"`:               1,

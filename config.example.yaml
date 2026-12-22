@@ -4,10 +4,8 @@
 
 listen: ":8080"
 
-# Read-only access to the Akvorado database over ClickHouse's HTTP interface
-# (port 8123; a native-port address like "clickhouse:9000" is mapped to 8123).
-# Ignored in demo mode (-demo). Akvorado's quickstart uses the "default" user
-# without a password.
+# Read-only access to the flow database over ClickHouse's HTTP interface
+# (port 8123, not the native port 9000). Ignored in demo mode (-demo).
 clickhouse:
   addr: "clickhouse:8123"
   database: "default"
@@ -33,7 +31,7 @@ graph:
   # Concentric rings, the outer structure: "scope" puts private address space
   # inside and the internet outside, "off" leaves placement to the layout.
   rings: scope
-  # Bubbles *inside* the internal ring, grouped by Akvorado's per-network
+  # Bubbles *inside* the internal ring, grouped by the per-network
   # attributes: "site", "role", "site-role" (roles nested in sites), "none".
   # A bubble holding a single network is dropped again.
   clusters: site

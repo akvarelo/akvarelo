@@ -208,8 +208,8 @@ func New(cfg config.ClickHouseConfig, services map[int]string, log *slog.Logger)
 	return s, nil
 }
 
-// endpoint turns the configured address into the HTTP URL. "host:9000" (the
-// native port, as in older configs) is mapped to the HTTP port 8123.
+// endpoint turns the configured address into the HTTP URL; without
+// a port it is 8123, ClickHouse's HTTP interface.
 func endpoint(addr string) (string, error) {
 	if strings.HasPrefix(addr, "http://") || strings.HasPrefix(addr, "https://") {
 		u, err := url.Parse(addr)
@@ -221,9 +221,6 @@ func endpoint(addr string) (string, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		host, port = addr, "8123"
-	}
-	if port == "9000" {
-		port = "8123"
 	}
 	return "http://" + net.JoinHostPort(host, port) + "/", nil
 }

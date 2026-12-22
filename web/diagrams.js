@@ -171,8 +171,7 @@
   }
   const saveObjects = () => { clearTimeout(objTimer); objTimer = setTimeout(flushObjects, 300); };
 
-  // loadState fetches diagrams and objects. The first time, diagrams still
-  // kept in this browser by older versions are moved to the server.
+  // loadState fetches diagrams and objects.
   async function loadState() {
     const [list, objs] = await Promise.all([api('GET', 'api/diagrams?full=1'), api('GET', 'api/objects')]);
     objects.splice(0, objects.length, ...objs);
@@ -180,18 +179,6 @@
       const t = norm(d.data);
       saved.set(t.id, JSON.stringify(t));
       store.tabs.push(t);
-    }
-    if (list.length || objs.length) return;
-    let old = null, oldObjs = null;
-    try { old = JSON.parse(localStorage.getItem('akvarelo:diagrams')); oldObjs = JSON.parse(localStorage.getItem('akvarelo:dg-objects')); } catch (_) {}
-    if (old && Array.isArray(old.tabs) && old.tabs.length) {
-      store.tabs.push(...old.tabs.map(norm));
-      flush();
-      toast(`${old.tabs.length} diagram(s) moved from this browser to the server`);
-    }
-    if (Array.isArray(oldObjs) && oldObjs.length) {
-      objects.push(...oldObjs);
-      flushObjects();
     }
   }
   // Objects can be switched off one by one (o.off) or all at once. An object

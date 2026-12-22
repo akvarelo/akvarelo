@@ -1,5 +1,5 @@
 {
-  description = "Akvarelo - interactive NetFlow graph on top of Akvorado/ClickHouse";
+  description = "Akvarelo - interactive NetFlow graph on top of ClickHouse";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -60,7 +60,7 @@
           # 0.1.0-<commit>, with "-dirty" for uncommitted changes
           ldflags = [ "-s" "-w" "-X main.version=0.1.0-${self.shortRev or self.dirtyShortRev or "dev"}" ];
           meta = {
-            description = "Interactive NetFlow graph for Akvorado data in ClickHouse";
+            description = "Interactive NetFlow graph for flows in ClickHouse";
             license = pkgs.lib.licenses.mit;
             mainProgram = "akvarelo";
           };

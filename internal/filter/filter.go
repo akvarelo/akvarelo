@@ -124,9 +124,6 @@ var aliases = map[string]alias{
 	"ip.proto":    {field: "Proto"},
 }
 
-// oldPaths maps former values of Path, for saved filters and links.
-var oldPaths = map[string]string{"fw": "firewall", "core": "routed"}
-
 // unsupported names a field Wireshark has and Akvarelo does not, so the error
 // says why instead of "unknown field".
 var unsupported = map[string]string{
@@ -356,8 +353,7 @@ func (c compare) Match(r Row) bool {
 			if addr, err := netip.ParseAddr(got); err == nil && v.prefix.Contains(addr) {
 				return true
 			}
-		case strings.EqualFold(got, v.str),
-			c.field.Name == "Path" && got != "" && got == oldPaths[strings.ToLower(v.str)]:
+		case strings.EqualFold(got, v.str):
 			return true
 		}
 	}
