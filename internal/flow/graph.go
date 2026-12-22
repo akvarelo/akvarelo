@@ -64,7 +64,10 @@ type Node struct {
 	Addr     string   `json:"addr,omitempty"`
 	Parent   string   `json:"parent,omitempty"`
 	Expanded bool     `json:"expanded,omitempty"`
-	Auto     bool     `json:"auto,omitempty"`
+	// Collapsed: a site/role bubble drawn as one node with its members'
+	// edges (see collapseClusters).
+	Collapsed bool `json:"collapsed,omitempty"`
+	Auto      bool `json:"auto,omitempty"`
 	// Solo: the only active device of its group - drawn without a hull,
 	// because a group with one member is not a group.
 	Solo bool `json:"solo,omitempty"`
@@ -105,6 +108,11 @@ type Edge struct {
 	Packets  uint64        `json:"packets"`
 	Flows    uint64        `json:"flows"`
 	Services []EdgeService `json:"services"`
+	// Path is the way most of the edge's bytes take (local, core, fw,
+	// internet); Paths breaks the bytes down by path. Both stay empty when
+	// the store does not know where networks terminate.
+	Path  string            `json:"path,omitempty"`
+	Paths map[string]uint64 `json:"paths,omitempty"`
 }
 
 // RingInfo describes one ring, from the inside out.
@@ -164,6 +172,10 @@ func (b Builder) ServiceName(port uint16, proto string) string {
 		return name
 	}
 	if port == 0 {
+		// tcp/udp on port 0 stands for "both ends on unknown high ports"
+		if p := strings.ToLower(proto); p == "tcp" || p == "udp" {
+			return p + "/high"
+		}
 		return strings.ToLower(proto)
 	}
 	if proto == "" {
@@ -234,22 +246,17 @@ func (b Builder) Build(ctx context.Context, store Store, q Query, rings, cluster
 
 	// Add the devices of expanded groups so quiet devices show up inside the
 	// compound as well.
-	for _, gi := range groups {
-		if !eff.IsExpanded(gi.Name) {
-			continue
+	devices, err := store.Devices(ctx, eff, expandedGroups(eff, groups))
+	if err != nil {
+		return nil, fmt.Errorf("loading devices: %w", err)
+	}
+	for _, d := range devices {
+		n := nodes.ensure(NodeKey{Kind: KindDevice, Group: d.Group, Addr: d.Addr})
+		n.Label = d.Addr
+		if d.Name != "" {
+			n.Label = d.Name
 		}
-		devices, err := store.Devices(ctx, eff, gi.Name)
-		if err != nil {
-			return nil, fmt.Errorf("loading devices of %q: %w", gi.Name, err)
-		}
-		for _, d := range devices {
-			n := nodes.ensure(NodeKey{Kind: KindDevice, Group: d.Group, Addr: d.Addr})
-			n.Label = d.Addr
-			if d.Name != "" {
-				n.Label = d.Name
-			}
-			n.Parent = "grp:" + d.Group
-		}
+		n.Parent = "grp:" + d.Group
 	}
 
 	edges := map[string]*Edge{}
@@ -279,6 +286,12 @@ func (b Builder) Build(ctx context.Context, store Store, q Query, rings, cluster
 		e.Packets += a.Packets
 		e.Flows += a.Flows
 		e.addService(a, b)
+		if a.Path != "" {
+			if e.Paths == nil {
+				e.Paths = map[string]uint64{}
+			}
+			e.Paths[a.Path] += a.Bytes
+		}
 	}
 
 	for id, set := range peers {
@@ -323,6 +336,7 @@ func (b Builder) Build(ctx context.Context, store Store, q Query, rings, cluster
 	}
 
 	g.Nodes = applyClusters(g.Nodes, cluster)
+	g.Nodes, g.Edges = collapseClusters(g.Nodes, g.Edges, q, b)
 	g.Meta.Rings = assignRings(g.Nodes, rings)
 	sort.Strings(g.Meta.Groups)
 	sort.Strings(g.Meta.Expandable)
@@ -580,6 +594,17 @@ func (b Builder) resolve(ctx context.Context, store Store, q Query, groups []Gro
 	return eff, solo, opened, nil
 }
 
+// expandedGroups returns the names of the groups resolved to device level.
+func expandedGroups(q Query, groups []GroupInfo) map[string]bool {
+	out := make(map[string]bool, len(groups))
+	for _, gi := range groups {
+		if q.IsExpanded(gi.Name) {
+			out[gi.Name] = true
+		}
+	}
+	return out
+}
+
 // finishDevices frees solo devices from their hull and copies the network
 // attributes down from the group.
 func finishDevices(nodes *nodeSet, solo map[string]bool, info map[string]GroupInfo) {
@@ -663,6 +688,12 @@ func (e *Edge) addService(a Agg, b Builder) {
 
 // finish sorts the services by volume and labels the edge with the largest.
 func (e *Edge) finish() {
+	var top uint64
+	for p, n := range e.Paths {
+		if e.Path == "" || n > top || (n == top && p < e.Path) {
+			e.Path, top = p, n
+		}
+	}
 	sort.Slice(e.Services, func(i, j int) bool {
 		if e.Services[i].Bytes != e.Services[j].Bytes {
 			return e.Services[i].Bytes > e.Services[j].Bytes

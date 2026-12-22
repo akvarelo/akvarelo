@@ -69,9 +69,13 @@ func (k NodeKey) GroupID() string {
 
 // Query describes the time window, resolution and filters of a graph request.
 type Query struct {
-	From, To  time.Time
-	Expanded  map[string]bool // groups resolved down to device level
-	Search    string          // IP, prefix, device or group name
+	From, To time.Time
+	Expanded map[string]bool // groups resolved down to device level
+	// Toggled holds the site/role bubbles (cluster node ids) whose state
+	// differs from the default: outermost bubbles start collapsed, inner
+	// ones open; with a search or filter every bubble starts open.
+	Toggled   map[string]bool
+	Search    string // IP, prefix, device or group name
 	Direction Direction
 	Port      uint16 // 0 = every port
 	// Filter is the parsed advanced expression, nil when none was given. It
@@ -107,10 +111,13 @@ func (q *Query) Validate() error {
 // Agg is an aggregated edge between two endpoints on one port. These are
 // exactly the rows ClickHouse returns from its GROUP BY.
 type Agg struct {
-	Src     NodeKey
-	Dst     NodeKey
-	Port    uint16
-	Proto   string
+	Src   NodeKey
+	Dst   NodeKey
+	Port  uint16
+	Proto string
+	// Path is the way the traffic takes (local, core, fw, internet), empty
+	// when the store does not know where networks terminate.
+	Path    string
 	Bytes   uint64
 	Packets uint64
 	Flows   uint64
@@ -153,8 +160,10 @@ type Store interface {
 	Aggregate(ctx context.Context, q Query) ([]Agg, error)
 	// Groups returns every group that carried flows during the window.
 	Groups(ctx context.Context, q Query) ([]GroupInfo, error)
-	// Devices returns the devices of one group during the window.
-	Devices(ctx context.Context, q Query, group string) ([]DeviceInfo, error)
+	// Devices returns the devices of the given groups during the window,
+	// sorted by group and address. One pass over the window for all groups:
+	// every solo group counts as expanded, so there can be thousands.
+	Devices(ctx context.Context, q Query, groups map[string]bool) ([]DeviceInfo, error)
 	// ServicePeers returns, per device of the expanded groups and per port,
 	// the number of distinct peers - the input to the role heuristic.
 	ServicePeers(ctx context.Context, q Query) ([]PeerCount, error)
@@ -168,14 +177,38 @@ type Store interface {
 }
 
 // IsInternal reports whether an address is private (RFC 1918, ULA, loopback,
-// link-local). The UI puts internal nodes in the inner rings and everything
+// link-local) or local-only (multicast, broadcast, unspecified). The UI puts internal nodes in the inner rings and everything
 // else on the outside.
 func IsInternal(addr string) bool {
 	a, err := netip.ParseAddr(addr)
 	if err != nil {
 		return false
 	}
-	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast()
+	a = a.Unmap()
+	return a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsMulticast() ||
+		a.IsUnspecified() || a == broadcast4
+}
+
+var broadcast4 = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// SpecialGroup names addresses that never leave the local segment and belong
+// to no network: "Multicast", "Broadcast" and "Unassigned" (0.0.0.0 or ::, a
+// DHCP client without an address). Empty for every other address.
+func SpecialGroup(addr string) string {
+	a, err := netip.ParseAddr(addr)
+	if err != nil {
+		return ""
+	}
+	a = a.Unmap()
+	switch {
+	case a.IsUnspecified():
+		return "Unassigned"
+	case a == broadcast4:
+		return "Broadcast"
+	case a.IsMulticast():
+		return "Multicast"
+	}
+	return ""
 }
 
 // PrefixIsInternal checks the same for a prefix, such as an automatically
@@ -207,4 +240,47 @@ func AutoGroup(addr string) string {
 		return addr
 	}
 	return p.String()
+}
+
+// Conversation is one device-level relation over the whole window: who
+// talked to whom on which server port, how much and when. It is the input to
+// the coverage view. In ClickHouse this is a GROUP BY SrcAddr, DstAddr,
+// DstPort, Proto with min/max(TimeReceived).
+type Conversation struct {
+	SrcAddr   string
+	SrcName   string
+	SrcGroup  string
+	SrcSite   string
+	SrcRole   string
+	DstAddr   string
+	DstName   string
+	DstGroup  string
+	DstSite   string
+	DstRole   string
+	Port      uint16
+	Proto     string
+	Bytes     uint64
+	Flows     uint64
+	FirstSeen time.Time
+	LastSeen  time.Time
+}
+
+// ConversationSource is implemented by stores that can list conversations.
+// It is separate from Store so the graph code and its test doubles do not
+// have to care.
+type ConversationSource interface {
+	Conversations(ctx context.Context, q Query) ([]Conversation, error)
+}
+
+// SeenExporter is an exporter that sent flows recently.
+type SeenExporter struct {
+	Addr  string    `json:"addr"`
+	Name  string    `json:"name"` // as stored with the flows; the address when unnamed
+	Flows uint64    `json:"flows"`
+	Last  time.Time `json:"last"`
+}
+
+// ExporterSource is implemented by stores that know which exporters send.
+type ExporterSource interface {
+	SeenExporters(ctx context.Context, since time.Duration) ([]SeenExporter, error)
 }

@@ -4,15 +4,20 @@
 
 listen: ":8080"
 
-# Read-only access to the Akvorado database.
-# Only used from milestone 2 onwards; ignored in demo mode (-demo).
+# Read-only access to the Akvorado database over ClickHouse's HTTP interface
+# (port 8123; a native-port address like "clickhouse:9000" is mapped to 8123).
+# Ignored in demo mode (-demo). Akvorado's quickstart uses the "default" user
+# without a password.
 clickhouse:
-  addr: "clickhouse:9000"
+  addr: "clickhouse:8123"
   database: "default"
-  username: "akvarelo"
+  username: "default"
   password: ""
   table: "flows"
   timeout: 30s
+  # Device names from reverse DNS (PTR): "private" asks only for internal
+  # addresses, "all" also for public ones (goes to outside DNS), "off".
+  reverse_dns: private
 
 graph:
   # Time window used when the URL carries none.
@@ -45,3 +50,7 @@ services:
   8006: "Proxmox"
   9000: "Portainer"
   19999: "Netdata"
+
+# Where networks terminate: core switch (routed without firewall rules) or
+# firewall. Edges get coloured by path (local, core, fw, internet) and the
+# filter knows Path, SrcGw, DstGw. Leave the section out to switch it off.

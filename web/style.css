@@ -1,97 +1,13 @@
-/* Colours live as custom properties: Cytoscape reads them when it builds its
-   stylesheet, so the graph and the UI share one theme. */
+/* Akvarelo: graph page and its panels. Colours, top bar and controls come
+   from kit.css (loaded first); Cytoscape reads the same custom properties. */
 
-:root {
-  color-scheme: dark;
-  --bg: #0d1117;
-  --bg-panel: #11161d;
-  --bg-input: #0b0f14;
-  --bg-raised: #1a212b;
-  --border: #232b36;
-  --border-strong: #303b4a;
-  --fg: #e8eef5;
-  --fg-muted: #93a1b2;
-  --accent: #60a5fa;
-  --accent-dim: #1d4ed8;
-  --server: #34d399;
-  --client: #9fb0c4;
-  --external: #f0abfc;
-  --auto: #a78bfa;
-  --warn: #fbbf24;
-  --danger: #f87171;
-  --edge: #6b7f99;
-  --edge-strong: #9fb3cc;
-  --group-fill: #1b2a44;
-  --group-fill-open: #121a26;
-  --row-alt: #0f141b;
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f6f8fb;
-  --bg-panel: #ffffff;
-  --bg-input: #ffffff;
-  --bg-raised: #eef2f7;
-  --border: #dde3ec;
-  --border-strong: #c3ccd9;
-  --fg: #16202c;
-  --fg-muted: #5b6878;
-  --accent: #2563eb;
-  --accent-dim: #2563eb;
-  --server: #0f9d6e;
-  --client: #64748b;
-  --external: #a21caf;
-  --auto: #7c3aed;
-  --warn: #b45309;
-  --danger: #b91c1c;
-  --edge: #93a3b8;
-  --edge-strong: #475569;
-  --group-fill: #dbe7fb;
-  --group-fill-open: #eef3fa;
-  --row-alt: #f3f6fa;
-}
-
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    color-scheme: light;
-    --bg: #f6f8fb;
-    --bg-panel: #ffffff;
-    --bg-input: #ffffff;
-    --bg-raised: #eef2f7;
-    --border: #dde3ec;
-    --border-strong: #c3ccd9;
-    --fg: #16202c;
-    --fg-muted: #5b6878;
-    --accent: #2563eb;
-    --accent-dim: #2563eb;
-    --server: #0f9d6e;
-    --client: #64748b;
-    --external: #a21caf;
-    --auto: #7c3aed;
-    --warn: #b45309;
-    --danger: #b91c1c;
-    --edge: #93a3b8;
-    --edge-strong: #475569;
-    --group-fill: #dbe7fb;
-    --group-fill-open: #eef3fa;
-    --row-alt: #f3f6fa;
-  }
-}
-
-* { box-sizing: border-box; }
-
-html, body {
-  margin: 0;
-  height: 100%;
-  background: var(--bg);
-  color: var(--fg);
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-}
-
+/* The graph page fills the window below the top bar (kit.css). */
+body.graph-page { height: 100vh; overflow: hidden; display: flex; flex-direction: column; }
 .app {
   display: grid;
   grid-template-columns: 320px 1fr;
-  height: 100%;
+  flex: 1;
+  min-height: 0;
 }
 
 /* ---------- Sidebar ---------- */
@@ -100,32 +16,21 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 16px;
+  padding: 16px 16px 16px var(--page-pad);
   border-right: 1px solid var(--border);
   background: var(--bg-panel);
   overflow-y: auto;
 }
 
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand-text { flex: 1; min-width: 0; }
-.brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.02em; }
-.brand-sub { margin: 2px 0 0; font-size: 12px; color: var(--fg-muted); }
+.ver-tag.in-canvas { position: absolute; }
 
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  flex: 0 0 auto;
-  color: var(--fg-muted);
+/* Details of the selection: a tile in the top right corner of the graph. */
+.detail-tile {
+  position: absolute; top: 10px; right: 10px; z-index: 3;
+  width: 320px; max-height: calc(100% - 20px); overflow: auto;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 30%);
 }
-
-.icon-btn {
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  font-size: 15px;
-  line-height: 1;
-}
+.detail-tile[hidden] { display: none; }
 
 .filters { display: flex; flex-direction: column; gap: 10px; }
 .field { display: flex; flex-direction: column; gap: 4px; }
@@ -138,43 +43,13 @@ html, body {
   color: var(--fg-muted);
 }
 
-input[type="search"], input[type="text"], select {
-  width: 100%;
-  padding: 7px 9px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-input);
-  color: var(--fg);
-  font: inherit;
-}
 
-input:focus, select:focus, button:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -1px;
-  border-color: var(--accent);
-}
 
 .field-row { display: flex; gap: 8px; }
 .field-row.tight { margin-top: -6px; }
 
-button {
-  flex: 1;
-  padding: 7px 10px;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-raised);
-  color: var(--fg);
-  font: inherit;
-  cursor: pointer;
-}
 
-button:hover { border-color: var(--accent); }
 
-button.primary {
-  background: var(--accent-dim);
-  border-color: var(--accent-dim);
-  color: #fff;
-}
 
 button.toggle.on {
   border-color: var(--accent);
@@ -316,6 +191,10 @@ button.chip::after { content: ' ×'; color: var(--fg-muted); }
 .sw.dev.client { background: var(--client); }
 .sw.dev.external { background: var(--external); }
 .sw.bubble { background: none; border: 1.5px dashed var(--border-strong); border-radius: 7px; }
+.sw.path { height: 4px; border-radius: 2px; background: none; border-top: 3px solid; }
+.sw.path.core { border-color: var(--path-core); border-top-style: dashed; }
+.sw.path.fw { border-color: var(--path-fw); }
+.sw.path.internet { border-color: var(--path-internet); }
 .sw.edge { height: 5px; border-radius: 2px; background: linear-gradient(90deg, var(--edge), var(--edge-strong)); }
 
 .status {

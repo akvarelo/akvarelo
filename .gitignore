@@ -2,3 +2,4 @@
 /akvarelo
 /config.yaml
 .direnv/
+/akvarelo.db*

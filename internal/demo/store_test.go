@@ -173,7 +173,7 @@ func TestServicePeersCountsDevices(t *testing.T) {
 // TestDevicesOfGroup returns only devices of the requested group.
 func TestDevicesOfGroup(t *testing.T) {
 	s := New(nil)
-	devs, err := s.Devices(context.Background(), window(30*time.Minute), "IoT")
+	devs, err := s.Devices(context.Background(), window(30*time.Minute), map[string]bool{"IoT": true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -81,20 +81,15 @@ func (b Builder) Table(ctx context.Context, store Store, q Query, mode string, l
 	}
 
 	// Look up device names so the table can show dc01 instead of only
-	// 10.20.10.10.
+	// 192.0.2.10.
 	names := map[string]string{}
-	for _, gi := range groups {
-		if !eff.IsExpanded(gi.Name) {
-			continue
-		}
-		devices, err := store.Devices(ctx, eff, gi.Name)
-		if err != nil {
-			return nil, fmt.Errorf("loading devices of %q: %w", gi.Name, err)
-		}
-		for _, d := range devices {
-			if d.Name != "" {
-				names[d.Addr] = d.Name
-			}
+	devices, err := store.Devices(ctx, eff, expandedGroups(eff, groups))
+	if err != nil {
+		return nil, fmt.Errorf("loading devices: %w", err)
+	}
+	for _, d := range devices {
+		if d.Name != "" {
+			names[d.Addr] = d.Name
 		}
 	}
 

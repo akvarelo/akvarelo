@@ -17,8 +17,8 @@ type Config struct {
 	Services   map[int]string   `yaml:"services"`
 }
 
-// ClickHouseConfig describes the read-only access to the Akvorado database.
-// Milestone 1 does not use it yet; the demo store needs no database.
+// ClickHouseConfig describes the read-only access to the Akvorado database,
+// over ClickHouse's HTTP interface. Ignored in demo mode.
 type ClickHouseConfig struct {
 	Addr     string        `yaml:"addr"`
 	Database string        `yaml:"database"`
@@ -26,6 +26,15 @@ type ClickHouseConfig struct {
 	Password string        `yaml:"password"`
 	Table    string        `yaml:"table"`
 	Timeout  time.Duration `yaml:"timeout"`
+	// Rollup is an optional table of hourly sums with the columns of Table
+	// plus Flows (the number of flows summed up). Windows of RollupAfter
+	// and longer read it instead of the raw flows; empty or missing: always
+	// the raw flows.
+	Rollup      string        `yaml:"rollup"`
+	RollupAfter time.Duration `yaml:"rollup_after"`
+	// ReverseDNS names devices from PTR records: "private" (default, only
+	// RFC 1918 and other internal addresses), "all" or "off".
+	ReverseDNS string `yaml:"reverse_dns"`
 }
 
 // GraphConfig controls how the graph is assembled and how large it may get.
@@ -106,11 +115,13 @@ func Default() Config {
 	return Config{
 		Listen: ":8080",
 		ClickHouse: ClickHouseConfig{
-			Addr:     "127.0.0.1:9000",
-			Database: "default",
-			Username: "akvarelo",
-			Table:    "flows",
-			Timeout:  30 * time.Second,
+			Addr:        "127.0.0.1:8123",
+			Database:    "default",
+			Username:    "default",
+			Table:       "flows",
+			Timeout:     30 * time.Second,
+			RollupAfter: 6 * time.Hour,
+			ReverseDNS:  "private",
 		},
 		Graph: GraphConfig{
 			DefaultWindow: time.Hour,
@@ -174,6 +185,9 @@ func merge(cfg *Config, file Config) {
 	}
 	if file.ClickHouse.Timeout > 0 {
 		cfg.ClickHouse.Timeout = file.ClickHouse.Timeout
+	}
+	if file.ClickHouse.ReverseDNS != "" {
+		cfg.ClickHouse.ReverseDNS = file.ClickHouse.ReverseDNS
 	}
 	if file.Graph.DefaultWindow > 0 {
 		cfg.Graph.DefaultWindow = file.Graph.DefaultWindow

@@ -6,13 +6,13 @@
 // use this tool arrive from two directions. Akvorado/SQL spelling:
 //
 //	Port = 445 AND SrcGroup = Clients-Office
-//	SrcAddr IN 10.20.0.0/16 AND NOT DstScope = internal
+//	SrcAddr IN 192.0.2.0/24 AND NOT DstScope = internal
 //
 // and Wireshark display-filter spelling, which most network engineers have in
 // their fingers:
 //
-//	tcp.dstport == 445 && ip.src == 10.20.0.0/16
-//	ip.addr == 10.20.10.10 || dns.qry.name contains "corp"
+//	tcp.dstport == 445 && ip.src == 192.0.2.0/24
+//	ip.addr == 192.0.2.10 || dns.qry.name contains "corp"
 //
 // Both parse to the same tree. This is deliberately our own grammar rather
 // than Akvorado's parser: Akvorado is AGPL-3.0 and importing it would place
@@ -66,6 +66,15 @@ var fields = []Field{
 	{"Proto", KindString, "Proto"},
 	{"Service", KindString, ""},
 	{"Bytes", KindNumber, "Bytes"},
+	// Exporter is the device that reported the flow (Akvorado ExporterName).
+	// Pick one when two exporters see the same traffic, or it counts twice.
+	{"Exporter", KindString, "ExporterName"},
+	// Path: local, core, fw or internet; SrcGw/DstGw: fw, core or ext.
+	{"SrcAS", KindNumber, "SrcAS"},
+	{"DstAS", KindNumber, "DstAS"},
+	{"Path", KindString, ""},
+	{"SrcGw", KindString, ""},
+	{"DstGw", KindString, ""},
 }
 
 // pairFields match either end of a flow. ip.addr in Wireshark works that way,
@@ -77,6 +86,8 @@ var pairFields = map[string][2]string{
 	"site":  {"SrcSite", "DstSite"},
 	"role":  {"SrcRole", "DstRole"},
 	"scope": {"SrcScope", "DstScope"},
+	"gw":    {"SrcGw", "DstGw"},
+	"as":    {"SrcAS", "DstAS"},
 }
 
 // aliases accept Akvorado's column names and Wireshark's field names for the

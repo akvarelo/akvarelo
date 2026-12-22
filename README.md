@@ -3,33 +3,44 @@
 # Akvarelo
 
 See which devices on your network actually talk to each other: an interactive
-dependency graph over Akvorado's NetFlow data in ClickHouse. Single Go binary.
+dependency graph over NetFlow data in ClickHouse. Single Go binary.
 
 > An evening vibe-coding project. I could not find a tool that does this, so I
-> built one. It sits on top of [Akvorado](https://github.com/akvorado/akvorado),
-> which collects and enriches the flows, and reads them straight out of
-> ClickHouse. **Every line of code in this repository was written by Claude
-> Code (Opus 5).** The result is a single Go binary — UI, API and all assets
+> built one. It reads the flows straight out of ClickHouse, where a collector
+> puts them: the appliance's (goflow2, Kafka, ClickHouse) or
+> [Akvorado](https://github.com/akvorado/akvorado). **Every line of code in
+> this repository was written by Claude Code (Opus 5).** The result is a single Go binary — UI, API and all assets
 > included, nothing else to deploy.
 
-**Status: milestone 1.** The front end and the API work end to end, but the
-flows come from a built-in generator. The ClickHouse backend is next.
+Akvarelo is one of three separate projects that work together but do not
+need each other:
+
+| Project | Does | Needs |
+| --- | --- | --- |
+| **Akvarelo** (this one) | NetFlow graph, diagrams, device names, network list | ClickHouse with a `flows` table |
+| [Akvokluzo](https://github.com/akvarelo/akvokluzo) | firewall rules checked against syslog, hits, what-if | ClickHouse; NetFlow optional |
+| [Appliance](https://github.com/akvarelo/appliance) | Flatcar VM with the flow collector, both tools, Caddy and Authelia | – |
+
+Each tool is one container and runs on its own: on the appliance, on a
+Docker host or in Kubernetes.
 
 ## How it fits together
 
 ```mermaid
 flowchart LR
-  R["Routers, switches"] -->|NetFlow / sFlow| A[Akvorado]
+  R["Routers, switches"] -->|NetFlow / sFlow| A["collector<br>(goflow2 or Akvorado)"]
   A -->|writes flows| C[(ClickHouse)]
   K[Akvarelo] -->|read-only SQL| C
   B[Browser] -->|HTTP| K
-  K -.->|milestone 1| D[Demo generator]
+  K -.->|-demo| D[Demo generator]
 
   style K stroke-width:2px
 ```
 
-Akvorado owns collection, enrichment and storage. Akvarelo only reads: it
-aggregates the flows into a graph and serves the UI that draws it.
+The collector owns collection and storage. Akvarelo only reads: it
+aggregates the flows into a graph and serves the UI that draws it. Its own
+data (diagrams, objects, filter templates, device names) sits in one SQLite
+file.
 
 ## Quick start
 
@@ -58,15 +69,20 @@ podman run --rm -p 8080:8080 akvarelo:dev -demo
 | `-config` | – | path to the YAML configuration |
 | `-listen` | `:8080` | listen address, overrides the configuration |
 | `-web` | – | serve the frontend from disk instead of the binary |
+| `-db` | `akvarelo.db` | SQLite file for diagrams, custom objects, filter templates and device entries |
+| `-networks` | `networks.yaml` | network list: name, role, site and gateway per prefix (see `docs/architecture.md`) |
+| `-networks-readonly` | `false` | show the network list without editing it |
+| `-exporters` | – | exporter list (`exporters.yaml`: address, name, sampling rate) to edit in the settings; on the appliance the collector names flows from it |
+| `-home` | – | URL of a launcher with all tools (on the appliance `/`), shown as an apps icon in the header |
+| `-logout` | – | logout URL of the login proxy in front (on the appliance `/auth/logout`), shown as a button in the header |
+| `-clickhouse` | – | ClickHouse HTTP address, overrides the configuration |
+| `-rollup` | – | table of hourly sums (e.g. `flows_1h` on the appliance) for windows of 6 h and more; missing: raw flows |
 | `-log-level` | `info` | `debug`, `info`, `warn`, `error` |
 
-## Roadmap
+## Status
 
-1. **Working front and back end** — graph, filters, flow table, CSV. *Done on
-   demo data; the ClickHouse store is the remaining piece.*
-2. **Minimal container build** — distroless image, no runtime dependencies.
-3. **Flatcar template** — appliance deployment with Akvorado and Akvarelo
-   side by side, configured on first boot.
+Graph, diagrams, device names and the network list run on ClickHouse data.
+Plan and milestones: [docs/project.md](docs/project.md).
 
 ## What it shows
 
@@ -85,21 +101,26 @@ flowchart TB
         iot["IoT"]
       end
     end
-    ext["8.8.8.8"]
+    ext["203.0.113.8"]
   end
 
   sd --- dc01(("dc01"))
   sd --- dc02(("dc02"))
 ```
 
-* **Groups** are Akvorado network names. Without one, the /24 is used instead
+* **Groups** are the names from the network list. Without one, the /24 is used instead
   and the group is drawn dashed. Click a group to expand it into its devices.
+* **Public addresses** are grouped by autonomous system (AS number and name
+  from the flows, or from the `asn_prefixes` / `asns` dictionaries). The five
+  largest AS of the window by bytes keep a node each; all others, and public
+  addresses without a known AS, share the node `AS*`. Filters (`as:`,
+  `addr:`, ...) still reach every one of them.
 * **A subnet with a single active device** is drawn as that device. A group
   with one member is not a group.
 * **Rings** put private address space inside and everything else on an
   `Internet` ring outside.
-* **Bubbles** group networks inside the internal ring by Akvorado's `site` and
-  `role` attributes — optionally nested, roles inside sites. Bubbles that
+* **Bubbles** group networks inside the internal ring by the `site` and
+  `role` of the network list — optionally nested, roles inside sites. Bubbles that
   would hold one network are dropped again.
 * **Edges** are directed and summed over all ports. Width is logarithmic in
   bytes, the label names the largest service, and labels appear once per
@@ -122,8 +143,8 @@ the table and the CSV export at once.
 Two dialects, one parser — both lines mean the same thing:
 
 ```
-tcp.dstport == 445 && ip.src == 10.20.0.0/16        Wireshark
-Port = 445 AND SrcAddr IN 10.20.0.0/16              Akvorado / SQL
+tcp.dstport == 445 && ip.src == 192.0.2.0/24        Wireshark
+Port = 445 AND SrcAddr IN 192.0.2.0/24              Akvorado / SQL
 ```
 
 | | |
@@ -135,7 +156,7 @@ Port = 445 AND SrcAddr IN 10.20.0.0/16              Akvorado / SQL
 | Membership | `IN (a, b)` · `in {a, b}` · `NOT IN` |
 | Substring | `contains "dc"` · `LIKE "dc%"` |
 | Logic | `AND` `&&` · `OR` `\|\|` · `NOT` `!` · parentheses |
-| Addresses | take a prefix: `ip.src == 10.20.0.0/16` |
+| Addresses | take a prefix: `ip.src == 192.0.2.0/24` |
 
 Names and values are case-insensitive. Aliases cover Akvorado's column names
 (`DstPort`, `SrcNetName`, `SrcNetSite`, `SrcNetRole`) and Wireshark's
@@ -147,7 +168,7 @@ Two deliberate differences from Wireshark:
 
 * `tcp.dstport == 53` carries its protocol and will not match DNS over UDP.
   Plain `Port = 53` matches both.
-* `ip.addr != 10.0.0.1` means **neither end** is that address, rather than
+* `ip.addr != 192.0.2.1` means **neither end** is that address, rather than
   Wireshark's "some address field differs", which is true for nearly every
   packet.
 
@@ -187,6 +208,11 @@ services:
 | `GET /api/flows.csv` | the same rows as CSV |
 | `GET /api/services` | port-to-service table |
 | `GET /api/filter/fields` | fields the advanced filter accepts |
+| `GET /api/networks` | network list and undocumented private /24s |
+| `GET /api/exporters`, `PUT /api/exporters` | exporter list (`-exporters`) and the exporters seen in the last 24 h |
+| `PUT /api/networks` | replace the network list |
+| `GET /api/devices` | device names (manual, PTR) and extra addresses |
+| `GET /api/state` | whole state for backups; `PUT` restores it |
 | `GET /api/health` | status, mode, version |
 
 Common parameters: `window` (`15m` … `168h`) or explicit `from`/`to`, `q`,
@@ -211,18 +237,22 @@ nix build                # static binary in ./result/bin/akvarelo
 ```
 
 ```
-cmd/akvarelo/       main, flags, shutdown
-internal/config/    YAML configuration and the service table
-internal/filter/    advanced filter: lexer, parser, evaluator, SQL
-internal/flow/      core types, Store interface, graph builder, flow table
-internal/demo/      topology and flow generator (milestone 1)
-internal/httpapi/   routes, query parsing, JSON and CSV
-web/                frontend, embedded into the binary
+cmd/akvarelo/         main, flags, shutdown
+internal/config/      YAML configuration and the service table
+internal/filter/      advanced filter: lexer, parser, evaluator, SQL
+internal/flow/        core types, Store interface, graph builder, flow table
+internal/clickhouse/  Store over the flows table, reverse DNS
+internal/demo/        topology and flow generator (-demo)
+internal/networks/    network list, undocumented networks
+internal/netpath/     path of a flow: local, core, firewall, internet
+internal/state/       SQLite: diagrams, objects, filter templates, devices
+internal/httpapi/     routes, query parsing, JSON and CSV
+web/                  frontend, embedded into the binary
 ```
 
-`flow.Store` is the seam to the data. Milestone 2 adds a second
-implementation against ClickHouse; builder, API and UI stay as they are. Each
-method is one query:
+`flow.Store` is the seam to the data: the demo generator and ClickHouse
+implement it; builder, API and UI do not care which. Each method is one
+query:
 
 | Method | ClickHouse equivalent |
 | --- | --- |
@@ -232,30 +262,31 @@ method is one query:
 | `ServicePeers` | `uniq(SrcAddr) GROUP BY DstAddr, DstPort` |
 | `GroupsWithDevice` | `DISTINCT NetName` matching the search term |
 
-Frontend libraries live in `web/vendor/`, Go dependencies in `vendor/`. Both
-are committed, so the build needs no network and the binary pulls nothing from
-a CDN at runtime.
+Frontend libraries live in `web/vendor/` and are committed, so the binary
+pulls nothing from a CDN at runtime. Go modules are downloaded at build time
+(`go.sum` pins them); the Nix build pins them with `vendorHash`.
 
 In demo mode, windows beyond twelve hours are sampled and scaled up; the
-status line then shows `sampled 1:n`. ClickHouse will aggregate in full.
+status line then shows `sampled 1:n`. ClickHouse aggregates in full.
 
 ## Built on
 
 | Project | Role | Licence |
 | --- | --- | --- |
-| [Akvorado](https://github.com/akvorado/akvorado) | collects, enriches and stores the flows | AGPL-3.0 |
+| [Akvorado](https://github.com/akvorado/akvorado) | optional: collects the flows; its table layout is the one Akvarelo reads | AGPL-3.0 |
 | [ClickHouse](https://github.com/ClickHouse/ClickHouse) | the database the flows live in | Apache-2.0 |
 | [Cytoscape.js](https://github.com/cytoscape/cytoscape.js) | graph rendering and interaction | MIT |
 | [cytoscape-fcose](https://github.com/iVis-at-Bilkent/cytoscape.js-fcose) | compound-aware force layout | MIT |
 | [cose-base](https://github.com/iVis-at-Bilkent/cose-base), [layout-base](https://github.com/iVis-at-Bilkent/layout-base) | layout primitives behind fcose | MIT |
 | [gopkg.in/yaml.v3](https://github.com/go-yaml/yaml) | configuration parsing | MIT and Apache-2.0 |
+| [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) | SQLite without cgo, for diagrams and templates | BSD-3-Clause |
 | [distroless](https://github.com/GoogleContainerTools/distroless) | container base image | Apache-2.0 |
 | Go standard library | HTTP server, templating, embedding | BSD-3-Clause |
 
-Akvarelo neither links against Akvorado nor derives from it — it reads the
-ClickHouse tables Akvorado fills, which does not place this project under the
+Akvarelo neither links against Akvorado nor derives from it — it reads
+ClickHouse tables in the same layout, which does not place this project under the
 AGPL. Upstream licence texts sit next to the files they cover:
-`vendor/gopkg.in/yaml.v3/LICENSE` and `web/vendor/*.LICENSE`.
+`web/vendor/*.LICENSE`; Go module licences ship with the modules.
 
 ## Licence
 

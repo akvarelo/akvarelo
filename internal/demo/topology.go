@@ -141,9 +141,9 @@ func buildTopology() (*topology, pools) {
 	}
 
 	// External addresses - also unnamed, so /24 groups.
-	p.extDNS = []string{add("1.1.1.1", ""), add("8.8.8.8", "")}
-	p.extCDN = []string{add("104.18.32.47", ""), add("104.18.33.47", "")}
-	p.extCloud = []string{add("52.96.10.20", ""), add("52.96.10.44", ""), add("140.82.121.4", "")}
+	p.extDNS = []string{add("192.0.2.53", ""), add("203.0.113.53", "")}
+	p.extCDN = []string{add("203.0.113.47", ""), add("203.0.113.48", "")}
+	p.extCloud = []string{add("203.0.113.20", ""), add("203.0.113.44", ""), add("203.0.113.140", "")}
 	for i := 21; i <= 24; i++ {
 		p.extRemote = append(p.extRemote, add(fmt.Sprintf("198.51.100.%d", i), ""))
 	}

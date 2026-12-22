@@ -15,6 +15,9 @@
 
   const state = {
     expanded: new Set(),
+    // Site/role bubbles whose state differs from the default (outermost
+    // collapsed, inner open; all open with a search or filter).
+    toggled: new Set(),
     expandable: [],
     rings: [],
     ringGeometry: null,
@@ -58,6 +61,7 @@
   }
 
   const el = {};
+  let tpl = null; // filter templates, set up once the elements are known
   for (const [name, id] of Object.entries({
     cy: 'cy', rings: 'rings', form: 'filters', search: 'f-search', dir: 'f-dir',
     port: 'f-port', window: 'f-window', ringMode: 'f-rings', clusterMode: 'f-cluster',
@@ -77,6 +81,13 @@
   })) {
     el[name] = document.getElementById(id);
   }
+  if (window.FilterBuilder) {
+    tpl = window.FilterBuilder.templates(document.getElementById('f-templates'), {
+      textarea: el.filter,
+      onChange: () => reload({ relayout: true }),
+    });
+  }
+
 
   /* ---------- Formatting ---------- */
 
@@ -112,7 +123,7 @@
   function applyTheme() {
     if (state.theme) document.documentElement.dataset.theme = state.theme;
     else delete document.documentElement.dataset.theme;
-    el.theme.textContent = effectiveTheme() === 'light' ? '☀' : '☾';
+    Kit.themeIcon(el.theme, effectiveTheme() === 'light');
     if (window.cyInstance) {
       cyInstance.style(buildStyle());
       drawRings();
@@ -227,6 +238,24 @@
         style: { 'border-color': cssVar('--server'), 'background-color': cssVar('--server'), 'font-size': 14 },
       },
       {
+        // A collapsed bubble is one node, a little larger than a group.
+        selector: 'node[kind = "cluster"][?collapsed]',
+        style: {
+          'width': (n) => groupWidth(n) * 1.25,
+          'height': (n) => groupHeight(n) * 1.25,
+          'corner-radius': 18,
+          'padding': 0,
+          'background-opacity': 0.35,
+          'border-width': 2,
+          'border-style': 'solid',
+          'text-valign': 'center',
+          'text-margin-y': 0,
+          'text-transform': 'none',
+          'font-size': 14,
+          'color': cssVar('--fg'),
+        },
+      },
+      {
         selector: 'node[kind = "group"][?expanded]',
         style: {
           'background-color': cssVar('--group-fill-open'),
@@ -298,6 +327,12 @@
           'opacity': 0.9,
         },
       },
+      // The way the traffic takes, when Akvarelo knows where networks
+      // terminate (paths: in the config).
+      { selector: 'edge[path = "core"]', style: { 'line-color': cssVar('--path-core'), 'target-arrow-color': cssVar('--path-core'), 'line-style': 'dashed' } },
+      { selector: 'edge[path = "fw"]', style: { 'line-color': cssVar('--path-fw'), 'target-arrow-color': cssVar('--path-fw') } },
+      { selector: 'edge[path = "internet"]', style: { 'line-color': cssVar('--path-internet'), 'target-arrow-color': cssVar('--path-internet') } },
+      { selector: 'edge[path = "local"]', style: { 'line-style': 'dotted', 'opacity': 0.6 } },
       { selector: 'edge[?showLabel]', style: { 'label': 'data(label)' } },
       // Hovering an edge or selecting it shows its service. Hovering a node
       // only highlights: labelling every incident edge makes the text flicker
@@ -508,13 +543,19 @@
     const cx = (bb.x1 + bb.x2) / 2;
     const cy0 = (bb.y1 + bb.y2) / 2;
 
+    // The circle has to hold every corner of every node, label included: a
+    // tall group box sticks out of a circle sized by its half-height, and its
+    // title would sit right on the ring's own label.
     let radius = 0;
     inner.forEach((n) => {
-      const p = n.position();
-      radius = Math.max(radius, Math.hypot(p.x - cx, p.y - cy0) + Math.max(n.width(), n.height()) / 2);
+      const b = n.boundingBox();
+      for (const x of [b.x1, b.x2]) {
+        for (const y of [b.y1, b.y2]) radius = Math.max(radius, Math.hypot(x - cx, y - cy0));
+      }
     });
+    radius += 30;
 
-    const geometry = [{ name: state.rings[0].name, r: radius + 30, internet: !state.rings[0].internal }];
+    const geometry = [{ name: state.rings[0].name, r: radius, internet: !state.rings[0].internal }];
 
     for (let i = 1; i < byRing.length; i++) {
       const set = byRing[i];
@@ -568,19 +609,28 @@
 
   /* ---------- Parameters and loading ---------- */
 
-  function currentParams() {
+  // currentParams builds the API query. For the address bar (url) the
+  // templates stay a list of ids instead of being merged into the filter.
+  function currentParams(url = false) {
     const p = new URLSearchParams();
     const q = el.search.value.trim();
     if (q) p.set('q', q);
     if (el.dir.value !== 'any') p.set('dir', el.dir.value);
     const port = el.port.value.trim();
     if (port) p.set('port', port);
-    const expr = el.filter.value.trim();
-    if (expr) p.set('filter', expr);
+    const own = el.filter.value.trim();
+    if (url) {
+      if (own) p.set('filter', own);
+      if (tpl && tpl.ids().length) p.set('tpl', tpl.ids().join(','));
+    } else {
+      const expr = [tpl ? tpl.expr() : '', own ? `(${own})` : ''].filter(Boolean).join(' AND ');
+      if (expr) p.set('filter', expr);
+    }
     p.set('window', el.window.value);
     if (state.ringMode !== 'scope') p.set('rings', state.ringMode);
     if (state.clusterMode !== 'site') p.set('cluster', state.clusterMode);
     if (state.expanded.size) p.set('expanded', [...state.expanded].join(','));
+    for (const id of state.toggled) p.append('bubble', id);
     return p;
   }
 
@@ -592,6 +642,7 @@
       el.filter.value = p.get('filter');
       el.advanced.open = true;
     }
+    if (tpl && p.get('tpl')) tpl.set(p.get('tpl').split(','));
     for (const [input, key] of [[el.dir, 'dir'], [el.window, 'window']]) {
       const want = p.get(key);
       if (want && [...input.options].some((o) => o.value === want)) input.value = want;
@@ -605,10 +656,11 @@
     for (const name of (p.get('expanded') || '').split(',')) {
       if (name) state.expanded.add(name);
     }
+    for (const id of p.getAll('bubble')) state.toggled.add(id);
   }
 
   function writeURLState() {
-    const query = currentParams().toString();
+    const query = currentParams(true).toString();
     history.replaceState(null, '', query ? '?' + query : location.pathname);
   }
 
@@ -620,8 +672,8 @@
       const params = currentParams();
       const tableQuery = tableParams().toString();
       const needTable = state.tableOpen && tableQuery !== state.lastTableQuery;
-      const requests = [fetch('/api/graph?' + params, { headers: { Accept: 'application/json' } })];
-      if (needTable) requests.push(fetch('/api/flows?' + tableQuery));
+      const requests = [fetch('api/graph?' + params, { headers: { Accept: 'application/json' } })];
+      if (needTable) requests.push(fetch('api/flows?' + tableQuery));
 
       const [graphRes, flowsRes] = await Promise.all(requests);
       const graph = await graphRes.json();
@@ -663,6 +715,9 @@
   /* ---------- Rendering the graph ---------- */
 
   function nodeDisplay(n) {
+    if (n.kind === 'cluster' && n.collapsed) {
+      return '▸ ' + n.label + (n.devices ? '  ·  ' + n.devices : '');
+    }
     if (n.kind === 'group') {
       if (n.expanded) return '▾ ' + n.label;
       return '▸ ' + n.label + (n.devices ? '  ·  ' + n.devices : '');
@@ -673,7 +728,7 @@
   // data() merges, so a field left out keeps its previous value. Every field
   // is set explicitly.
   const NODE_DEFAULTS = {
-    parent: null, expanded: false, auto: false, solo: false, devices: 0,
+    parent: null, expanded: false, collapsed: false, auto: false, solo: false, devices: 0,
     role: '', ports: [], addr: '', peers: 0, bytesIn: 0, bytesOut: 0,
     scope: 'internal', ring: '', site: '', netRole: '', clusterKind: '',
   };
@@ -753,6 +808,8 @@
     const snap = positionSnapshot();
     state.expandable = graph.meta.expandable || [];
     state.rings = graph.meta.rings || [];
+    const hasPaths = (graph.edges || []).some((e) => e.path);
+    document.querySelectorAll('.path-legend').forEach((li) => { li.hidden = !hasPaths; });
 
     const byteValues = graph.edges.map((e) => Math.log10(e.bytes + 1));
     scale.logMin = byteValues.length ? Math.min(...byteValues) : 0;
@@ -865,11 +922,9 @@
 
   function refreshDetails() {
     const sel = cy.$(':selected');
-    if (sel.length === 0) {
-      el.details.innerHTML =
-        '<h2>Details</h2><p class="muted">Click a node or an edge. Right-click for actions.</p>';
-      return;
-    }
+    // The tile over the graph shows only while something is selected.
+    el.details.hidden = sel.length === 0;
+    if (sel.length === 0) return;
     const ele = sel[0];
     el.details.innerHTML = ele.isNode() ? nodeDetails(ele.data()) : edgeDetails(ele.data());
   }
@@ -915,6 +970,8 @@
       html += focusButton('… as source', { q: d.addr, dir: 'src' });
       html += focusButton('… as destination', { q: d.addr, dir: 'dst' });
       html += focusButton('Only ' + d.group, { q: d.group, dir: 'any' }, 'Filter on the subnet');
+      html += `<a class="nav-link" href="inventory.html#devices&addr=${encodeURIComponent(d.addr)}" target="_blank"
+        title="Name it, add further addresses">Edit device ↗</a>`;
     } else {
       html += focusButton('Only this group', { q: d.group, dir: 'any' });
       html += focusButton('… as source', { q: d.group, dir: 'src' });
@@ -925,6 +982,13 @@
     html += '<dl class="kv">' + rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('') + '</dl>';
     return html;
   }
+
+  const PATH_NAMES = {
+    local: 'local (same subnet)',
+    core: 'core-routed, no firewall rules',
+    fw: 'through the firewall',
+    internet: 'internet',
+  };
 
   function edgeDetails(d) {
     const srcNode = cy.getElementById(d.source);
@@ -946,6 +1010,14 @@
       `<dt>Packets</dt><dd>${formatCount(d.packets)}</dd>` +
       `<dt>Flows</dt><dd>${formatCount(d.flows)}</dd>` +
       '</dl>';
+    if (d.paths) {
+      const total = Object.values(d.paths).reduce((a, b) => a + b, 0) || 1;
+      html += '<table class="svc-table"><thead><tr><th>Path</th><th>Share</th><th></th></tr></thead><tbody>';
+      html += Object.entries(d.paths).sort((a, b) => b[1] - a[1]).map(([p, b]) =>
+        `<tr><td>${escapeHTML(PATH_NAMES[p] || p)}</td><td>${Math.round(100 * b / total)} %</td>` +
+        `<td>${focusButton('only', { filter: `Path = "${p}"` }, 'Show only this path')}</td></tr>`).join('');
+      html += '</tbody></table>';
+    }
     if (d.services && d.services.length) {
       html += '<table class="svc-table"><thead><tr><th>Service</th><th>Port</th><th>Bytes</th></tr></thead><tbody>';
       html += d.services.map((s) =>
@@ -956,6 +1028,7 @@
   }
 
   function applyFocus(filter) {
+    if ('filter' in filter) el.filter.value = filter.filter || '';
     if ('q' in filter) el.search.value = filter.q || '';
     if ('dir' in filter) el.dir.value = filter.dir || 'any';
     if ('port' in filter) el.port.value = filter.port || '';
@@ -1018,6 +1091,11 @@
     }
   }
 
+  function toggleBubble(id) {
+    if (!state.toggled.delete(id)) state.toggled.add(id);
+    reload({ relayout: true });
+  }
+
   function toggleGroup(group) {
     if (state.expanded.has(group)) state.expanded.delete(group);
     else state.expanded.add(group);
@@ -1026,8 +1104,17 @@
 
   function nodeMenu(d) {
     const items = [];
+    if (d.kind === 'cluster' && d.collapsed) {
+      return [
+        { label: 'Open ' + d.label, run: () => toggleBubble(d.id) },
+        SEP,
+        { label: 'Copy name', run: () => copyText(d.label) },
+      ];
+    }
     if (d.kind === 'cluster') {
       return [
+        { label: 'Collapse ' + d.label, run: () => toggleBubble(d.id) },
+        SEP,
         { label: 'Expand every group in here', run: () => expandCluster(d.id) },
         { label: 'Collapse every group in here', run: () => collapseCluster(d.id) },
         SEP,
@@ -1110,6 +1197,10 @@
       { label: 'Reset filters', run: () => resetFilters() },
     ];
   }
+
+  // The diagram view uses the same menu, and the overview's focus to show
+  // a node of a diagram in the graph.
+  window.akvMenu = { open: openCtx, copy: copyText, focus: applyFocus, SEP };
 
   cy.on('cxttap', (ev) => {
     const pos = ev.originalEvent;
@@ -1266,7 +1357,7 @@
   async function loadTable() {
     try {
       const query = tableParams().toString();
-      const res = await fetch('/api/flows?' + query);
+      const res = await fetch('api/flows?' + query);
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || res.statusText);
       state.rows = body.rows || [];
@@ -1371,7 +1462,7 @@
     const p = tableParams();
     p.set('cols', visible().map((c) => c.key).join(','));
     const a = document.createElement('a');
-    a.href = '/api/flows.csv?' + p.toString();
+    a.href = 'api/flows.csv?' + p.toString();
     a.download = '';
     document.body.appendChild(a);
     a.click();
@@ -1384,6 +1475,11 @@
     ev.target.select();
     toggleGroup(ev.target.data('group'));
   });
+
+  // Bubbles: a click opens a collapsed one, a double click closes an open
+  // one (a single click inside an open bubble is mostly meant for panning).
+  cy.on('tap', 'node[kind = "cluster"][?collapsed]', (ev) => toggleBubble(ev.target.id()));
+  cy.on('dbltap', 'node[kind = "cluster"][!collapsed]', (ev) => toggleBubble(ev.target.id()));
 
   cy.on('dbltap', 'node[kind = "device"]', (ev) => {
     const group = ev.target.data('group');
@@ -1429,6 +1525,7 @@
 
   function collapseAll() {
     state.expanded.clear();
+    state.toggled.clear();
     reload({ relayout: true });
   }
 
@@ -1441,12 +1538,14 @@
   function resetFilters() {
     el.form.reset();
     el.filter.value = '';
+    if (tpl) tpl.set([]);
     showFilterError(null);
     el.auto.checked = state.auto;
     el.ringMode.value = state.ringMode;
     el.clusterMode.value = state.clusterMode;
     el.labelMode.value = state.labelMode;
     state.expanded.clear();
+    state.toggled.clear();
     renderChips();
     reload({ relayout: true });
   }
@@ -1484,6 +1583,7 @@
   el.clusterMode.addEventListener('change', () => {
     state.clusterMode = el.clusterMode.value;
     save('clusterMode', state.clusterMode);
+    state.toggled.clear(); // the bubbles are others now
     state.ringAngles.clear();
     reload({ relayout: true, randomize: true });
   });
@@ -1537,15 +1637,14 @@
 
     try {
       const [health, services, filterFields] = await Promise.all([
-        fetch('/api/health').then((r) => r.json()),
-        fetch('/api/services').then((r) => r.json()),
-        fetch('/api/filter/fields').then((r) => r.json()),
+        fetch('api/health').then((r) => r.json()),
+        fetch('api/services').then((r) => r.json()),
+        fetch('api/filter/fields').then((r) => r.json()),
       ]);
       el.filterFields.innerHTML = filterFields
         .map((f) => `<code title="${escapeHTML(f.kind)}">${escapeHTML(f.name)}</code>`)
         .join(' ');
-      el.mode.textContent =
-        (health.mode === 'demo' ? 'Demo data' : 'ClickHouse') + ' · v' + health.version;
+      if (!el.mode.textContent) el.mode.textContent = 'v' + health.version + (health.mode === 'demo' ? ' · demo data' : '');
       el.services.innerHTML = services
         .map((s) => `<option value="${escapeHTML(s.name)}">${s.port}</option>`)
         .join('');
@@ -1553,6 +1652,7 @@
       el.mode.textContent = 'Backend unreachable';
     }
 
+    if (tpl) await tpl.ready().catch(() => {});
     readURLState();
     state.nextRefresh = Date.now() + REFRESH_MS;
     await reload({ relayout: true });

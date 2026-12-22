@@ -10,6 +10,7 @@ import (
 
 	"github.com/akvarelo/akvarelo/internal/filter"
 	"github.com/akvarelo/akvarelo/internal/flow"
+	"github.com/akvarelo/akvarelo/internal/netpath"
 )
 
 // record is a single demo flow, the way Akvorado would store it in
@@ -55,6 +56,11 @@ type Store struct {
 	// services resolves a port to a name so the advanced filter can say
 	// Service = SMB instead of Port = 445.
 	services map[int]string
+	// Paths marks flows with the way they take; nil switches that off.
+	Paths *netpath.Live
+	// Dir holds names entered by users; they win over the demo names. Extra
+	// addresses are not applied to demo data.
+	Dir *flow.Directory
 
 	mu     sync.Mutex
 	cache  map[int64][]record
@@ -82,8 +88,8 @@ type filterRow struct {
 }
 
 func (r filterRow) FilterString(field string) string {
-	src := r.store.topo.lookup(r.rec.Src)
-	dst := r.store.topo.lookup(r.rec.Dst)
+	src := r.store.lookup(r.rec.Src)
+	dst := r.store.lookup(r.rec.Dst)
 	block := func(d device) netBlock {
 		b, _ := r.store.topo.block(d.Group)
 		return b
@@ -121,6 +127,12 @@ func (r filterRow) FilterString(field string) string {
 		return scope(dst.Addr)
 	case "Proto":
 		return r.rec.Proto
+	case "Path":
+		return r.store.Paths.Path(r.rec.Src, r.rec.Dst)
+	case "SrcGw":
+		return r.store.Paths.Gateway(r.rec.Src)
+	case "DstGw":
+		return r.store.Paths.Gateway(r.rec.Dst)
 	case "Service":
 		if name, ok := r.store.services[int(r.rec.Port)]; ok {
 			return name
@@ -328,9 +340,29 @@ func (s *Store) match(r record, q flow.Query) bool {
 	}
 }
 
+// lookup returns the demo device of addr with a user-entered name applied.
+func (s *Store) lookup(addr string) device {
+	d := s.topo.lookup(addr)
+	if n, ok := s.Dir.Name(addr); ok {
+		d.Name = n
+	}
+	return d
+}
+
+// NameInfo tells where the name of addr comes from: "manual" or "demo".
+func (s *Store) NameInfo(addr string) (name, source string, at time.Time) {
+	if n, ok := s.Dir.Name(addr); ok {
+		return n, "manual", time.Time{}
+	}
+	if d := s.topo.lookup(addr); d.Name != "" {
+		return d.Name, "demo", time.Time{}
+	}
+	return "", "", time.Time{}
+}
+
 // endpointMatches compares the search term against address, name and group.
 func (s *Store) endpointMatches(addr, needle string) bool {
-	d := s.topo.lookup(addr)
+	d := s.lookup(addr)
 	if strings.Contains(strings.ToLower(d.Addr), needle) {
 		return true
 	}
@@ -342,7 +374,7 @@ func (s *Store) endpointMatches(addr, needle string) bool {
 
 // key resolves an address at the resolution the query asks for.
 func (s *Store) key(addr string, q flow.Query) flow.NodeKey {
-	d := s.topo.lookup(addr)
+	d := s.lookup(addr)
 	if q.IsExpanded(d.Group) {
 		return flow.NodeKey{Kind: flow.KindDevice, Group: d.Group, Addr: d.Addr}
 	}
@@ -354,6 +386,7 @@ type aggKey struct {
 	src, dst string
 	port     uint16
 	proto    string
+	path     string
 }
 
 // Aggregate returns the graph edges - the counterpart to the GROUP BY in
@@ -366,10 +399,11 @@ func (s *Store) Aggregate(ctx context.Context, q flow.Query) ([]flow.Agg, error)
 	scale, err := s.scan(ctx, q, func(r record) {
 		src := s.key(r.Src, q)
 		dst := s.key(r.Dst, q)
-		k := aggKey{src: src.ID(), dst: dst.ID(), port: r.Port, proto: r.Proto}
+		path := s.Paths.Path(r.Src, r.Dst)
+		k := aggKey{src: src.ID(), dst: dst.ID(), port: r.Port, proto: r.Proto, path: path}
 		a, ok := acc[k]
 		if !ok {
-			a = &flow.Agg{Src: src, Dst: dst, Port: r.Port, Proto: r.Proto}
+			a = &flow.Agg{Src: src, Dst: dst, Port: r.Port, Proto: r.Proto, Path: path}
 			acc[k] = a
 		}
 		a.Bytes += r.Bytes
@@ -403,7 +437,7 @@ func (s *Store) Groups(ctx context.Context, q flow.Query) ([]flow.GroupInfo, err
 	}
 	seen := map[string]map[string]struct{}{}
 	note := func(addr string) {
-		d := s.topo.lookup(addr)
+		d := s.lookup(addr)
 		set, ok := seen[d.Group]
 		if !ok {
 			set = map[string]struct{}{}
@@ -439,15 +473,15 @@ func (s *Store) Groups(ctx context.Context, q flow.Query) ([]flow.GroupInfo, err
 	return out, nil
 }
 
-// Devices returns the devices of one group during the window.
-func (s *Store) Devices(ctx context.Context, q flow.Query, group string) ([]flow.DeviceInfo, error) {
+// Devices returns the devices of the given groups during the window.
+func (s *Store) Devices(ctx context.Context, q flow.Query, groups map[string]bool) ([]flow.DeviceInfo, error) {
 	if err := q.Validate(); err != nil {
 		return nil, err
 	}
 	seen := map[string]flow.DeviceInfo{}
 	note := func(addr string) {
-		d := s.topo.lookup(addr)
-		if d.Group != group {
+		d := s.lookup(addr)
+		if !groups[d.Group] {
 			return
 		}
 		seen[d.Addr] = flow.DeviceInfo{Addr: d.Addr, Group: d.Group, Name: d.Name}
@@ -463,7 +497,12 @@ func (s *Store) Devices(ctx context.Context, q flow.Query, group string) ([]flow
 	for _, d := range seen {
 		out = append(out, d)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Addr < out[j].Addr })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Group != out[j].Group {
+			return out[i].Group < out[j].Group
+		}
+		return out[i].Addr < out[j].Addr
+	})
 	return out, nil
 }
 
@@ -487,7 +526,7 @@ func (s *Store) ServicePeers(ctx context.Context, q flow.Query) ([]flow.PeerCoun
 	}
 	acc := map[peerKey]map[string]struct{}{}
 	if _, err := s.scan(ctx, q, func(r record) {
-		d := s.topo.lookup(r.Dst)
+		d := s.lookup(r.Dst)
 		if !q.IsExpanded(d.Group) {
 			return
 		}
@@ -528,7 +567,7 @@ func (s *Store) GroupsWithDevice(ctx context.Context, q flow.Query) ([]string, e
 	}
 	seen := map[string]struct{}{}
 	note := func(addr string) {
-		d := s.topo.lookup(addr)
+		d := s.lookup(addr)
 		if strings.Contains(strings.ToLower(d.Addr), needle) ||
 			(d.Name != "" && strings.Contains(strings.ToLower(d.Name), needle)) {
 			seen[d.Group] = struct{}{}
@@ -550,6 +589,62 @@ func (s *Store) GroupsWithDevice(ctx context.Context, q flow.Query) ([]string, e
 		out = append(out, name)
 	}
 	sort.Strings(out)
+	return out, nil
+}
+
+// convKey identifies one device-level conversation.
+type convKey struct {
+	src, dst string
+	port     uint16
+	proto    string
+}
+
+// Conversations returns every device pair and server port of the window,
+// with first and last sighting - the input to the coverage view.
+func (s *Store) Conversations(ctx context.Context, q flow.Query) ([]flow.Conversation, error) {
+	if err := q.Validate(); err != nil {
+		return nil, err
+	}
+	acc := map[convKey]*flow.Conversation{}
+	scale, err := s.scan(ctx, q, func(r record) {
+		k := convKey{src: r.Src, dst: r.Dst, port: r.Port, proto: r.Proto}
+		c, ok := acc[k]
+		if !ok {
+			src := s.lookup(r.Src)
+			dst := s.lookup(r.Dst)
+			sb, _ := s.topo.block(src.Group)
+			db, _ := s.topo.block(dst.Group)
+			c = &flow.Conversation{
+				SrcAddr: src.Addr, SrcName: src.Name, SrcGroup: src.Group, SrcSite: sb.Site, SrcRole: sb.Role,
+				DstAddr: dst.Addr, DstName: dst.Name, DstGroup: dst.Group, DstSite: db.Site, DstRole: db.Role,
+				Port: r.Port, Proto: r.Proto, FirstSeen: r.TS, LastSeen: r.TS,
+			}
+			acc[k] = c
+		}
+		c.Bytes += r.Bytes
+		c.Flows++
+		if r.TS.Before(c.FirstSeen) {
+			c.FirstSeen = r.TS
+		}
+		if r.TS.After(c.LastSeen) {
+			c.LastSeen = r.TS
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]flow.Conversation, 0, len(acc))
+	for _, c := range acc {
+		c.Bytes *= scale
+		c.Flows *= scale
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bytes != out[j].Bytes {
+			return out[i].Bytes > out[j].Bytes
+		}
+		return out[i].SrcAddr+out[i].DstAddr < out[j].SrcAddr+out[j].DstAddr
+	})
 	return out, nil
 }
 

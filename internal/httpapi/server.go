@@ -16,8 +16,11 @@ import (
 	"time"
 
 	"github.com/akvarelo/akvarelo/internal/config"
+	"github.com/akvarelo/akvarelo/internal/exporters"
 	"github.com/akvarelo/akvarelo/internal/filter"
 	"github.com/akvarelo/akvarelo/internal/flow"
+	"github.com/akvarelo/akvarelo/internal/networks"
+	"github.com/akvarelo/akvarelo/internal/state"
 )
 
 // Server ties configuration, data source and frontend together.
@@ -29,6 +32,16 @@ type Server struct {
 	version string
 	mode    string
 	mux     *http.ServeMux
+	state   *state.DB
+	dir     *flow.Directory
+	// networks returns the current network list; nil means none.
+	networks func() []networks.Network
+	// saveNetworks replaces the list; nil: read-only.
+	saveNetworks func([]networks.Network) error
+	// exporters is the exporter list; nil: not managed here.
+	exporters *exporters.File
+	home      string
+	logout    string
 }
 
 // Options controls how the server is assembled.
@@ -39,6 +52,22 @@ type Options struct {
 	Logger  *slog.Logger
 	Version string
 	Mode    string // "demo" or "clickhouse"
+	// State stores diagrams, objects and filter templates; nil turns those
+	// endpoints off.
+	State *state.DB
+	// Dir receives the device entries from State; the stores read it.
+	Dir *flow.Directory
+	// Networks returns the current network list (networks.yaml).
+	Networks func() []networks.Network
+	// SaveNetworks replaces the list; nil keeps it read-only in the UI.
+	SaveNetworks func([]networks.Network) error
+	// Exporters is the exporter list (exporters.yaml); nil hides it.
+	Exporters *exporters.File
+	// Home is the URL of a launcher with all tools (the appliance's /),
+	// shown as an apps icon in the header. Empty: none.
+	Home string
+	// Logout is the logout URL of the login proxy in front. Empty: none.
+	Logout string
 }
 
 // New builds the server including its routes.
@@ -59,10 +88,17 @@ func New(opts Options) *Server {
 			Rings:        opts.Config.Graph.Rings,
 			Clusters:     opts.Config.Graph.Clusters,
 		},
-		log:     log,
-		version: opts.Version,
-		mode:    opts.Mode,
-		mux:     http.NewServeMux(),
+		log:          log,
+		version:      opts.Version,
+		mode:         opts.Mode,
+		mux:          http.NewServeMux(),
+		state:        opts.State,
+		dir:          opts.Dir,
+		networks:     opts.Networks,
+		saveNetworks: opts.SaveNetworks,
+		exporters:    opts.Exporters,
+		home:         opts.Home,
+		logout:       opts.Logout,
 	}
 
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
@@ -74,9 +110,20 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("GET /api/flows", s.handleFlows)
 	s.mux.HandleFunc("GET /api/flows.csv", s.handleFlowsCSV)
 	s.mux.HandleFunc("GET /api/filter/fields", s.handleFilterFields)
+	s.routeState()
+	s.routeInventory()
+	if err := s.LoadDevices(context.Background()); err != nil {
+		log.Warn("loading device entries", "error", err)
+	}
 
 	if opts.Assets != nil {
-		s.mux.Handle("GET /", http.FileServerFS(opts.Assets))
+		// Embedded files carry no date to revalidate against: without this a
+		// browser may keep old pages and scripts after an update.
+		files := http.FileServerFS(opts.Assets)
+		s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			files.ServeHTTP(w, r)
+		}))
 	}
 	return s
 }
@@ -110,6 +157,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"status":  "ok",
 		"mode":    s.mode,
 		"version": s.version,
+		"home":    s.home,
+		"logout":  s.logout,
 		"time":    time.Now().UTC(),
 	}
 	if err := s.store.Ping(ctx); err != nil {
@@ -428,7 +477,10 @@ func (s *Server) parseQuery(r *http.Request) (flow.Query, error) {
 		window = max
 	}
 
-	now := time.Now()
+	// The window ends on a 30 s step, so the graph, the table and every
+	// filter change within that time share one cached load of the window
+	// instead of asking ClickHouse again for a window a few seconds later.
+	now := time.Now().Truncate(windowStep)
 	q.To = now
 	if raw := v.Get("to"); raw != "" {
 		t, err := time.Parse(time.RFC3339, raw)
@@ -470,12 +522,26 @@ func (s *Server) parseQuery(r *http.Request) (flow.Query, error) {
 		}
 	}
 
+	// Bubbles whose collapsed/open state the user flipped (cluster ids
+	// contain commas only if a site does, so one per parameter).
+	for _, id := range v["bubble"] {
+		if id = strings.TrimSpace(id); id != "" {
+			if q.Toggled == nil {
+				q.Toggled = map[string]bool{}
+			}
+			q.Toggled[id] = true
+		}
+	}
+
 	err := q.Validate()
 	return q, err
 }
 
 // resolvePort accepts a port number or a service name from the
 // configuration.
+// windowStep rounds the end of open windows; see parseQuery.
+const windowStep = 30 * time.Second
+
 func (s *Server) resolvePort(raw string) (uint16, error) {
 	if n, err := strconv.Atoi(raw); err == nil {
 		if n < 0 || n > 65535 {

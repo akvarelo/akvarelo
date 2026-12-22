@@ -116,7 +116,7 @@ func lex(input string) []token {
 			out = append(out, token{tokenString, sb.String(), start})
 		default:
 			start := i
-			// Bare words carry names, prefixes and numbers: 10.0.0.0/8,
+			// Bare words carry names, prefixes and numbers: 192.0.2.0/24,
 			// Clients-Office, 445, node-exporter.
 			for i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) ||
 				strings.ContainsRune("._-:/%*", runes[i])) {

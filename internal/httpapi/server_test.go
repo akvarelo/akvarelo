@@ -271,7 +271,7 @@ func TestRingsParameter(t *testing.T) {
 // must produce bubbles with the networks inside them.
 func TestClusterParameter(t *testing.T) {
 	s := testServer()
-	_, body := get(t, s, "/api/graph?window=15m&cluster=site")
+	_, body := get(t, s, "/api/graph?window=15m&cluster=site&bubble=cluster:%7Csite:HQ&bubble=cluster:%7Csite:Workshop")
 	nodes, _ := body["nodes"].([]any)
 
 	clusters := map[string]bool{}

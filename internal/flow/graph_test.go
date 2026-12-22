@@ -2,6 +2,8 @@ package flow
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 )
@@ -19,8 +21,12 @@ func (f *fakeStore) Aggregate(context.Context, Query) ([]Agg, error) { return f.
 func (f *fakeStore) Groups(context.Context, Query) ([]GroupInfo, error) {
 	return f.groups, nil
 }
-func (f *fakeStore) Devices(_ context.Context, _ Query, g string) ([]DeviceInfo, error) {
-	return f.devices[g], nil
+func (f *fakeStore) Devices(_ context.Context, _ Query, groups map[string]bool) ([]DeviceInfo, error) {
+	var out []DeviceInfo
+	for _, g := range slices.Sorted(maps.Keys(groups)) {
+		out = append(out, f.devices[g]...)
+	}
+	return out, nil
 }
 func (f *fakeStore) ServicePeers(context.Context, Query) ([]PeerCount, error) {
 	return f.peers, nil
@@ -44,7 +50,7 @@ func testBuilder() Builder {
 func TestAutoGroup(t *testing.T) {
 	cases := map[string]string{
 		"10.20.30.44":    "10.20.30.0/24",
-		"8.8.8.8":        "8.8.8.0/24",
+		"203.0.113.8":    "203.0.113.0/24",
 		"2001:db8::1":    "2001:db8::/64",
 		"not-an-address": "not-an-address",
 	}
@@ -191,14 +197,14 @@ func TestSoloGroupBecomesDevice(t *testing.T) {
 	store := &fakeStore{
 		groups: []GroupInfo{
 			{Name: "Clients", Devices: 12, Private: true},
-			{Name: "8.8.8.0/24", Devices: 1, Auto: true},
+			{Name: "203.0.113.0/24", Devices: 1, Auto: true},
 		},
 		devices: map[string][]DeviceInfo{
-			"8.8.8.0/24": {{Addr: "8.8.8.8", Group: "8.8.8.0/24"}},
+			"203.0.113.0/24": {{Addr: "203.0.113.8", Group: "203.0.113.0/24"}},
 		},
 		aggs: []Agg{{
 			Src:   NodeKey{Kind: KindGroup, Group: "Clients"},
-			Dst:   NodeKey{Kind: KindDevice, Group: "8.8.8.0/24", Addr: "8.8.8.8"},
+			Dst:   NodeKey{Kind: KindDevice, Group: "203.0.113.0/24", Addr: "203.0.113.8"},
 			Port:  53,
 			Bytes: 400,
 			Flows: 9,
@@ -212,10 +218,10 @@ func TestSoloGroupBecomesDevice(t *testing.T) {
 	for _, n := range g.Nodes {
 		byID[n.ID] = n
 	}
-	if _, ok := byID["grp:8.8.8.0/24"]; ok {
+	if _, ok := byID["grp:203.0.113.0/24"]; ok {
 		t.Error("a group with one device must not get a node of its own")
 	}
-	dev, ok := byID["dev:8.8.8.8"]
+	dev, ok := byID["dev:203.0.113.8"]
 	if !ok {
 		t.Fatal("solo device is missing")
 	}
@@ -223,14 +229,14 @@ func TestSoloGroupBecomesDevice(t *testing.T) {
 		t.Errorf("solo device still sits in a hull: %+v", dev)
 	}
 	if dev.Scope != ScopeExternal {
-		t.Errorf("8.8.8.8 must be in the outer ring, is %q", dev.Scope)
+		t.Errorf("203.0.113.8 must be in the outer ring, is %q", dev.Scope)
 	}
 	if grp := byID["grp:Clients"]; grp.Scope != ScopeInternal {
 		t.Errorf("a private network must be inside, is %q", grp.Scope)
 	}
 	// A solo group does not count as expanded - it is no longer a group.
 	for _, name := range g.Meta.Expanded {
-		if name == "8.8.8.0/24" {
+		if name == "203.0.113.0/24" {
 			t.Error("a solo group must not be reported as expanded")
 		}
 	}
@@ -313,20 +319,55 @@ func TestClustersBySite(t *testing.T) {
 			{Name: "Clients-Office", Devices: 20, Private: true, Site: "HQ", Role: "clients"},
 			{Name: "IoT", Devices: 9, Private: true, Site: "Workshop", Role: "iot"},
 			{Name: "Cams", Devices: 4, Private: true, Site: "Workshop", Role: "iot"},
-			{Name: "8.8.8.0/24", Devices: 4, Auto: true},
+			{Name: "203.0.113.0/24", Devices: 4, Auto: true},
 		},
 		aggs: []Agg{
 			{Src: grp("Clients-Office"), Dst: grp("Server-DC"), Port: 445, Bytes: 90, Flows: 2},
 			{Src: grp("IoT"), Dst: grp("Server-DC"), Port: 445, Bytes: 80, Flows: 2},
 			{Src: grp("Cams"), Dst: grp("IoT"), Port: 554, Bytes: 60, Flows: 2},
-			{Src: grp("Server-DC"), Dst: grp("8.8.8.0/24"), Port: 53, Bytes: 70, Flows: 2},
+			{Src: grp("Server-DC"), Dst: grp("203.0.113.0/24"), Port: 53, Bytes: 70, Flows: 2},
 		},
 	}
 
-	g, err := testBuilder().Build(context.Background(), store, Query{}, RingsScope, ClusterSite)
+	// Opened: sites start collapsed (see TestCollapsedBubbles).
+	open := Query{Toggled: map[string]bool{"cluster:|site:HQ": true, "cluster:|site:Workshop": true}}
+	g, err := testBuilder().Build(context.Background(), store, open, RingsScope, ClusterSite)
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// Default: both sites collapsed, their edges moved onto them.
+	shut, err := testBuilder().Build(context.Background(), store, Query{}, RingsScope, ClusterSite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]Node{}
+	for _, n := range shut.Nodes {
+		ids[n.ID] = n
+	}
+	if n := ids["cluster:|site:HQ"]; !n.Collapsed || n.Devices == 0 {
+		t.Errorf("HQ should be collapsed: %+v", n)
+	}
+	if _, ok := ids["grp:Server-DC"]; ok {
+		t.Error("a network of a collapsed site is still drawn")
+	}
+	edges := map[string]uint64{}
+	for _, e := range shut.Edges {
+		edges[e.ID] = e.Bytes
+	}
+	want := map[string]uint64{
+		"cluster:|site:Workshop->cluster:|site:HQ": 80,
+		"cluster:|site:HQ->grp:203.0.113.0/24":     70,
+	}
+	if len(edges) != len(want) {
+		t.Errorf("edges %v, want %v", edges, want)
+	}
+	for id, b := range want {
+		if edges[id] != b {
+			t.Errorf("edge %s: %d bytes, want %d (all: %v)", id, edges[id], b, edges)
+		}
+	}
+
 	byID := map[string]Node{}
 	for _, n := range g.Nodes {
 		byID[n.ID] = n
@@ -347,8 +388,8 @@ func TestClustersBySite(t *testing.T) {
 		t.Error("the bubble carries no figures")
 	}
 	// External networks are never clustered - they belong on the outer ring.
-	if byID["grp:8.8.8.0/24"].Parent != "" {
-		t.Errorf("external network was clustered: %+v", byID["grp:8.8.8.0/24"])
+	if byID["grp:203.0.113.0/24"].Parent != "" {
+		t.Errorf("external network was clustered: %+v", byID["grp:203.0.113.0/24"])
 	}
 	// Rings stay at two: internal and internet.
 	if len(g.Meta.Rings) != 2 {
@@ -383,7 +424,7 @@ func TestClusterSiteRole(t *testing.T) {
 			{Src: grp("NoAttrs"), Dst: grp("Server-DC"), Port: 445, Bytes: 10, Flows: 1},
 		},
 	}
-	g, err := testBuilder().Build(context.Background(), store, Query{}, RingsScope, ClusterSiteRole)
+	g, err := testBuilder().Build(context.Background(), store, Query{Toggled: map[string]bool{"cluster:|site:HQ": true}}, RingsScope, ClusterSiteRole)
 	if err != nil {
 		t.Fatal(err)
 	}

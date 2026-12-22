@@ -14,10 +14,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akvarelo/akvarelo/internal/clickhouse"
 	"github.com/akvarelo/akvarelo/internal/config"
 	"github.com/akvarelo/akvarelo/internal/demo"
+	"github.com/akvarelo/akvarelo/internal/exporters"
 	"github.com/akvarelo/akvarelo/internal/flow"
 	"github.com/akvarelo/akvarelo/internal/httpapi"
+	"github.com/akvarelo/akvarelo/internal/netpath"
+	"github.com/akvarelo/akvarelo/internal/networks"
+	"github.com/akvarelo/akvarelo/internal/state"
 	"github.com/akvarelo/akvarelo/web"
 )
 
@@ -35,8 +40,16 @@ func run() error {
 	var (
 		configPath = flag.String("config", "", "path to the YAML configuration")
 		listen     = flag.String("listen", "", "address for the HTTP server (overrides the configuration)")
+		chAddr     = flag.String("clickhouse", "", "ClickHouse HTTP address host:port (overrides the configuration)")
+		rollup     = flag.String("rollup", "", "table of hourly sums for long windows, e.g. flows_1h (overrides the configuration)")
 		useDemo    = flag.Bool("demo", true, "use demo data instead of ClickHouse")
 		webDir     = flag.String("web", "", "serve the frontend from this directory instead of the binary (development)")
+		netsPath   = flag.String("networks", "networks.yaml", "network list (name, role, site, gateway per prefix)")
+		netsRO     = flag.Bool("networks-readonly", false, "do not edit the network list in the web UI")
+		expPath    = flag.String("exporters", "", "exporter list to edit in the settings (name, sampling rate); empty: none")
+		logout     = flag.String("logout", "", "logout URL of the login proxy in front (e.g. /auth/logout), shown as a button in the header")
+		home       = flag.String("home", "", "URL of a launcher with all tools (e.g. the appliance's /), shown as an apps icon in the header")
+		dbPath     = flag.String("db", "akvarelo.db", "SQLite file for diagrams, objects and filter templates")
 		logLevel   = flag.String("log-level", "info", "debug, info, warn or error")
 		showVer    = flag.Bool("version", false, "print the version and exit")
 	)
@@ -61,24 +74,75 @@ func run() error {
 	if *listen != "" {
 		cfg.Listen = *listen
 	}
+	if *chAddr != "" {
+		cfg.ClickHouse.Addr = *chAddr
+	}
+	if *rollup != "" {
+		cfg.ClickHouse.Rollup = *rollup
+	}
+
+	// The network list may change while running (edited in the web UI, or
+	// written by another program): the classifier is replaced and cached
+	// windows dropped.
+	paths := &netpath.Live{}
+	known := &networks.Live{}
+	var forget func()
+	nets, err := networks.Watch(*netsPath, 10*time.Second, func(list []networks.Network) {
+		paths.Set(networks.Classifier(list))
+		known.Set(list)
+		log.Info("networks loaded", "file", *netsPath, "count", len(list))
+		if forget != nil {
+			forget()
+		}
+	}, func(err error) { log.Warn("networks", "error", err) })
+	if err != nil {
+		return err
+	}
+	dir := &flow.Directory{}
 
 	var (
 		store flow.Store
 		mode  string
 	)
 	if *useDemo {
-		store = demo.New(cfg.Services)
+		d := demo.New(cfg.Services)
+		d.Paths = paths
+		d.Dir = dir
+		store = d
 		mode = "demo"
 		log.Info("demo mode: flows are generated synthetically, no clickhouse connection")
 	} else {
-		// Milestone 2 plugs the ClickHouse store in here.
-		return errors.New("the clickhouse backend arrives in milestone 2, please use -demo")
+		ch, err := clickhouse.New(cfg.ClickHouse, cfg.Services, log)
+		if err != nil {
+			return err
+		}
+		ch.Paths = paths
+		ch.Nets = known
+		ch.Dir = dir
+		forget = ch.Forget
+		store = ch
+		mode = "clickhouse"
+		// ClickHouse may still be starting next to us: warn, do not abort.
+		pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := ch.Ping(pingCtx); err != nil {
+			log.Warn("clickhouse not reachable yet", "endpoint", ch.Endpoint(), "table", cfg.ClickHouse.Table, "error", err)
+		} else {
+			log.Info("clickhouse connected", "endpoint", ch.Endpoint(), "table", cfg.ClickHouse.Table)
+		}
+		cancel()
 	}
 	defer func() {
 		if err := store.Close(); err != nil {
 			log.Warn("closing store", "error", err)
 		}
 	}()
+
+	db, err := state.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	log.Info("state", "file", *dbPath)
 
 	assets, err := assetFS(*webDir)
 	if err != nil {
@@ -88,12 +152,29 @@ func run() error {
 	srv := &http.Server{
 		Addr: cfg.Listen,
 		Handler: httpapi.New(httpapi.Options{
-			Config:  cfg,
-			Store:   store,
-			Assets:  assets,
-			Logger:  log,
-			Version: version,
-			Mode:    mode,
+			Config:   cfg,
+			Store:    store,
+			Assets:   assets,
+			Logger:   log,
+			Version:  version,
+			Mode:     mode,
+			State:    db,
+			Dir:      dir,
+			Networks: nets.List,
+			Exporters: func() *exporters.File {
+				if *expPath == "" {
+					return nil
+				}
+				return exporters.Open(*expPath)
+			}(),
+			SaveNetworks: func() func([]networks.Network) error {
+				if *netsRO {
+					return nil
+				}
+				return nets.Save
+			}(),
+			Home:   *home,
+			Logout: *logout,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      60 * time.Second,

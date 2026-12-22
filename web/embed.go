@@ -7,7 +7,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html app.js style.css vendor
+//go:embed index.html app.js style.css filterbuilder.js diagrams.js diagrams.css inventory.html inventory.js inventory.css nav.js kit.js kit.css vendor
 var assets embed.FS
 
 // FS returns the embedded frontend.
