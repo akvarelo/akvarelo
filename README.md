@@ -43,6 +43,29 @@ aggregates the flows into a graph and serves the UI that draws it. Its own
 data (diagrams, objects, filter templates, device names) sits in one SQLite
 file.
 
+## Network connections
+
+```mermaid
+flowchart LR
+  E["Flow exporters"] -->|"2055, 4739, 6343/udp"| O["collector"]
+  O --> C[(ClickHouse)]
+  B[Browser] -->|"8080/tcp"| K[Akvarelo]
+  K -->|"8123/tcp"| C
+  K -->|"53/udp+tcp"| D["DNS server"]
+```
+
+| From | To | Port | For |
+| --- | --- | --- | --- |
+| browser or reverse proxy | Akvarelo | 8080/tcp | web UI (`-listen`) |
+| Akvarelo | ClickHouse | 8123/tcp | flows |
+| Akvarelo | DNS server | 53/udp, 53/tcp | device names from PTR records |
+| flow exporters | collector | 2055, 4739, 6343/udp | NetFlow, IPFIX, sFlow; the ports of the appliance |
+
+**Internet: no rule needed.** Akvarelo itself opens no connection to it. The
+AS names come from dictionaries in ClickHouse; on the appliance its agent
+fills them from `iptoasn.com` (443/tcp, weekly). All rules of the appliance:
+[network.md](https://github.com/akvarelo/appliance/blob/main/docs/network.md).
+
 ## Quick start
 
 ```bash
