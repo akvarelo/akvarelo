@@ -66,7 +66,7 @@ var fields = []Field{
 	{"Proto", KindString, "Proto"},
 	{"Service", KindString, ""},
 	{"Bytes", KindNumber, "Bytes"},
-	// Exporter is the device that reported the flow (Akvorado ExporterName).
+	// Exporter is the device that reported the flow (column ExporterName).
 	// Pick one when two exporters see the same traffic, or it counts twice.
 	{"Exporter", KindString, "ExporterName"},
 	// Path: local, core, fw or internet; SrcGw/DstGw: fw, core or ext.
@@ -185,8 +185,8 @@ func PairFields() []string {
 	return out
 }
 
-// Row supplies one flow record to the evaluator. The demo store implements it;
-// ClickHouse will not need it, because there the expression becomes SQL.
+// Row supplies one flow record to the evaluator. Package flow
+// implements it for the records of every store.
 type Row interface {
 	FilterString(field string) string
 	FilterNumber(field string) int64

@@ -5,12 +5,13 @@
 See which devices on your network actually talk to each other: an interactive
 dependency graph over NetFlow data in ClickHouse. Single Go binary.
 
-> An evening vibe-coding project. I could not find a tool that does this, so I
-> built one. It reads the flows straight out of ClickHouse, where a collector
-> puts them: the appliance's (goflow2, Kafka, ClickHouse) or
-> [Akvorado](https://github.com/akvorado/akvorado). **Every line of code in
-> this repository was written by Claude Code (Opus 5).** The result is a single Go binary — UI, API and all assets
-> included, nothing else to deploy.
+![Akvarelo with demo data: the site HQ is open, Workshop is collapsed](assets/screenshot.png)
+
+> An evening vibe-coding project. I could not find a tool that does this, so
+> I built one. **Every line of code in this repository was written by Claude
+> Code.** The flows come straight out of ClickHouse, where a collector puts
+> them: the appliance's (goflow2, Kafka, ClickHouse) or
+> [Akvorado](https://github.com/akvorado/akvorado).
 
 Akvarelo is one of three separate projects that work together but do not
 need each other:
@@ -78,6 +79,7 @@ podman run --rm -p 8080:8080 akvarelo:dev -demo
 | `-clickhouse` | – | ClickHouse HTTP address, overrides the configuration |
 | `-rollup` | – | table of hourly sums (e.g. `flows_1h` on the appliance) for windows of 6 h and more; missing: raw flows |
 | `-log-level` | `info` | `debug`, `info`, `warn`, `error` |
+| `-version` | – | print the version and exit |
 
 ## Status
 
@@ -110,6 +112,8 @@ flowchart TB
 
 * **Groups** are the names from the network list. Without one, the /24 is used instead
   and the group is drawn dashed. Click a group to expand it into its devices.
+* **Paths**: the line colour shows how a flow travels: core switch, firewall
+  or internet, from the `gateway` of the network list.
 * **Public addresses** are grouped by autonomous system (AS number and name
   from the flows, or from the `asn_prefixes` / `asns` dictionaries). The five
   largest AS of the window by bytes keep a node each; all others, and public
@@ -121,7 +125,10 @@ flowchart TB
   `Internet` ring outside.
 * **Bubbles** group networks inside the internal ring by the `site` and
   `role` of the network list — optionally nested, roles inside sites. Bubbles that
-  would hold one network are dropped again.
+  would hold one network are dropped again. The outer bubbles start
+  collapsed: one node with the number of devices and all connections merged.
+  Click opens it; double-click or the context menu closes it again. A search
+  or filter opens all of them.
 * **Edges** are directed and summed over all ports. Width is logarithmic in
   bytes, the label names the largest service, and labels appear once per
   bundle rather than once per edge.
@@ -149,8 +156,8 @@ Port = 445 AND SrcAddr IN 192.0.2.0/24              Akvorado / SQL
 
 | | |
 | --- | --- |
-| Fields | `SrcAddr` `DstAddr` `SrcName` `DstName` `SrcGroup` `DstGroup` `SrcSite` `DstSite` `SrcRole` `DstRole` `SrcScope` `DstScope` `Port` `Proto` `Service` `Bytes` |
-| Either end | `Addr` `Name` `Group` `Site` `Role` `Scope` — match source *or* destination |
+| Fields | `SrcAddr` `DstAddr` `SrcName` `DstName` `SrcGroup` `DstGroup` `SrcSite` `DstSite` `SrcRole` `DstRole` `SrcScope` `DstScope` `SrcGw` `DstGw` `Path` `SrcAS` `DstAS` `Exporter` `Port` `Proto` `Service` `Bytes` |
+| Either end | `Addr` `Name` `Group` `Site` `Role` `Scope` `Gw` `AS` — match source *or* destination |
 | Equality | `=` `==` `eq` · `!=` `ne` |
 | Ordering | `<` `>` `<=` `>=` · `lt` `gt` `le` `ge` — numbers only |
 | Membership | `IN (a, b)` · `in {a, b}` · `NOT IN` |
@@ -163,6 +170,9 @@ Names and values are case-insensitive. Aliases cover Akvorado's column names
 (`ip.src`, `ip.addr`, `tcp.dstport`, `udp.port`, `frame.len`). Fields that
 flow records do not carry — `tcp.srcport`, `eth.addr`, `tcp.flags` — say so
 explicitly.
+
+**Build filter …** below the field puts conditions together with suggestions
+from the flows, and any filter can be saved as a template.
 
 Two deliberate differences from Wireshark:
 
@@ -185,7 +195,7 @@ the AGPL too.
 ```yaml
 listen: ":8080"
 clickhouse:
-  addr: "clickhouse:9000"
+  addr: "clickhouse:8123"    # HTTP interface
   database: "default"
   username: "akvarelo"
 graph:
@@ -208,11 +218,15 @@ services:
 | `GET /api/flows.csv` | the same rows as CSV |
 | `GET /api/services` | port-to-service table |
 | `GET /api/filter/fields` | fields the advanced filter accepts |
-| `GET /api/networks` | network list and undocumented private /24s |
-| `GET /api/exporters`, `PUT /api/exporters` | exporter list (`-exporters`) and the exporters seen in the last 24 h |
-| `PUT /api/networks` | replace the network list |
+| `GET`, `PUT /api/networks` | network list and undocumented private /24s |
+| `GET`, `PUT /api/exporters` | exporter list (`-exporters`) and the exporters seen in the last 24 h |
 | `GET /api/devices` | device names (manual, PTR) and extra addresses |
-| `GET /api/state` | whole state for backups; `PUT` restores it |
+| `GET`, `PUT`, `DELETE /api/devices/{addr}` | one device entry |
+| `GET /api/diagrams`, `PUT`, `DELETE /api/diagrams/{id}` | communication diagrams |
+| `GET /api/diagrams/{id}/export`, `POST /api/diagrams/import` | one diagram as a file |
+| `GET`, `PUT /api/objects` | custom objects of the diagrams |
+| `GET /api/filter-templates`, `PUT`, `DELETE /api/filter-templates/{id}` | saved filters |
+| `GET`, `PUT /api/state` | whole state, for backup and restore |
 | `GET /api/health` | status, mode, version |
 
 Common parameters: `window` (`15m` … `168h`) or explicit `from`/`to`, `q`,
@@ -225,7 +239,7 @@ curl 'localhost:8080/api/graph?window=1h&expanded=Server-DC&port=SMB' | jq .meta
 ```
 
 The UI mirrors its state into the URL, so a view can be shared:
-`http://localhost:8080/?q=nvr01&dir=src&expanded=IoT&cluster=site`
+`http://localhost:8080/?q=nvr01&dir=src&expanded=IoT&cluster=site-role`
 
 ## Development
 
@@ -240,7 +254,7 @@ nix build                # static binary in ./result/bin/akvarelo
 cmd/akvarelo/         main, flags, shutdown
 internal/config/      YAML configuration and the service table
 internal/filter/      advanced filter: lexer, parser, evaluator, SQL
-internal/flow/        core types, Store interface, graph builder, flow table
+internal/flow/        core types, Store interface, shared queries (Reader), graph builder
 internal/clickhouse/  Store over the flows table, reverse DNS
 internal/demo/        topology and flow generator (-demo)
 internal/networks/    network list, undocumented networks
@@ -251,16 +265,20 @@ web/                  frontend, embedded into the binary
 ```
 
 `flow.Store` is the seam to the data: the demo generator and ClickHouse
-implement it; builder, API and UI do not care which. Each method is one
-query:
+implement it; builder, API and UI do not care which. Both only fetch
+aggregated records; `flow.Reader` answers the rest from them, so demo and
+ClickHouse cannot drift apart:
 
-| Method | ClickHouse equivalent |
+| Method | Answers |
 | --- | --- |
-| `Aggregate` | `GROUP BY src, dst, port` over the window |
-| `Groups` | `uniq(Addr) GROUP BY NetName` |
-| `Devices` | `DISTINCT Addr WHERE NetName = ?` |
-| `ServicePeers` | `uniq(SrcAddr) GROUP BY DstAddr, DstPort` |
-| `GroupsWithDevice` | `DISTINCT NetName` matching the search term |
+| `Aggregate` | bytes, packets and flows per source, destination and port |
+| `Groups` | the groups and their number of devices |
+| `Devices` | the devices of a group |
+| `ServicePeers` | how many peers reach a device on a port (server or client) |
+| `GroupsWithDevice` | the groups a search term matches |
+
+`web/kit.css` and `web/kit.js` are copies of the look shared by the three
+projects; the source is `ui/` in the appliance repository.
 
 Frontend libraries live in `web/vendor/` and are committed, so the binary
 pulls nothing from a CDN at runtime. Go modules are downloaded at build time

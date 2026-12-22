@@ -14,7 +14,7 @@ import (
 	"github.com/akvarelo/akvarelo/internal/state"
 )
 
-// maxBody limits uploads of diagrams, objects and imports.
+// maxBody limits the body of every request but the state import.
 const maxBody = 8 << 20
 
 // exportFormat marks a diagram export file.
@@ -40,10 +40,6 @@ func (s *Server) routeState() {
 	s.mux.HandleFunc("PUT /api/state", s.handleStateImport)
 }
 
-func readBody(r *http.Request) ([]byte, error) {
-	return io.ReadAll(io.LimitReader(r.Body, maxBody))
-}
-
 func newID() string {
 	b := make([]byte, 6)
 	rand.Read(b)
@@ -61,12 +57,7 @@ func (s *Server) handleDiagrams(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutDiagram(w http.ResponseWriter, r *http.Request) {
 	var d state.Diagram
-	body, err := readBody(r)
-	if err == nil {
-		err = json.Unmarshal(body, &d)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readJSON(w, r, &d) {
 		return
 	}
 	d.ID = r.PathValue("id")
@@ -171,15 +162,11 @@ func fileName(s string) string {
 // brings along are added when no object with the same id exists yet.
 func (s *Server) handleImportDiagram(w http.ResponseWriter, r *http.Request) {
 	var in diagramExport
-	body, err := readBody(r)
-	if err == nil {
-		err = json.Unmarshal(body, &in)
+	if !readJSON(w, r, &in) {
+		return
 	}
-	if err == nil && in.Format != exportFormat {
-		err = fmt.Errorf("not a diagram export (format %q)", in.Format)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if in.Format != exportFormat {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("not a diagram export (format %q)", in.Format))
 		return
 	}
 	all, err := s.objects(r)
@@ -237,16 +224,11 @@ func (s *Server) handleObjects(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePutObjects(w http.ResponseWriter, r *http.Request) {
-	body, err := readBody(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	list := []json.RawMessage{}
+	if !readJSON(w, r, &list) {
 		return
 	}
-	var list []json.RawMessage
-	if err := json.Unmarshal(body, &list); err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("objects must be a list: %w", err))
-		return
-	}
+	body, _ := json.Marshal(list)
 	if err := s.state.PutDocument(r.Context(), "objects", body); err != nil {
 		writeError(w, http.StatusBadRequest, err)
 		return
@@ -265,12 +247,7 @@ func (s *Server) handleFilterTemplates(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutFilterTemplate(w http.ResponseWriter, r *http.Request) {
 	var f state.FilterTemplate
-	body, err := readBody(r)
-	if err == nil {
-		err = json.Unmarshal(body, &f)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readJSON(w, r, &f) {
 		return
 	}
 	f.ID = r.PathValue("id")

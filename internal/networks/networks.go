@@ -1,7 +1,7 @@
 // Package networks keeps the network list (networks.yaml): one entry per
 // prefix with name, role, site and the gateway the network ends on. It is
-// edited in the web UI and drives the path classification; on the
-// appliance the same file also feeds Akvorado's network attributes.
+// edited in the web UI and names the networks in flows, past ones
+// too, and drives the path classification.
 package networks
 
 import (

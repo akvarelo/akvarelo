@@ -88,30 +88,9 @@
     });
   }
 
-
   /* ---------- Formatting ---------- */
 
-  function formatBytes(n) {
-    const units = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
-    let v = Number(n) || 0;
-    let i = 0;
-    while (v >= 1000 && i < units.length - 1) {
-      v /= 1000;
-      i++;
-    }
-    return (i === 0 ? v.toFixed(0) : v.toFixed(v < 10 ? 2 : 1)) + ' ' + units[i];
-  }
-
-  const numberFormat = new Intl.NumberFormat('en-US');
-  function formatCount(n) {
-    return numberFormat.format(Number(n) || 0);
-  }
-
-  function escapeHTML(s) {
-    return String(s ?? '').replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    })[c]);
-  }
+  const { esc: escapeHTML, bytes: formatBytes, num: formatCount, api } = Kit;
 
   /* ---------- Theme ---------- */
 
@@ -1357,9 +1336,7 @@
   async function loadTable() {
     try {
       const query = tableParams().toString();
-      const res = await fetch('api/flows?' + query);
-      const body = await res.json();
-      if (!res.ok) throw new Error(body.error || res.statusText);
+      const body = await api('GET', 'api/flows?' + query);
       state.rows = body.rows || [];
       state.lastTableQuery = query;
       renderTable(body);
@@ -1637,9 +1614,9 @@
 
     try {
       const [health, services, filterFields] = await Promise.all([
-        fetch('api/health').then((r) => r.json()),
-        fetch('api/services').then((r) => r.json()),
-        fetch('api/filter/fields').then((r) => r.json()),
+        api('GET', 'api/health'),
+        api('GET', 'api/services'),
+        api('GET', 'api/filter/fields'),
       ]);
       el.filterFields.innerHTML = filterFields
         .map((f) => `<code title="${escapeHTML(f.kind)}">${escapeHTML(f.name)}</code>`)

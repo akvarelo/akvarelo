@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -88,8 +87,7 @@ func (s *Server) handlePutNetworks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var list []networks.Network
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&list); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readJSON(w, r, &list) {
 		return
 	}
 	if err := s.saveNetworks(list); err != nil {
@@ -133,8 +131,7 @@ func (s *Server) handlePutExporters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var list []exporters.Exporter
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&list); err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readJSON(w, r, &list) {
 		return
 	}
 	if err := s.exporters.Save(list); err != nil {
@@ -206,12 +203,7 @@ func (s *Server) handleDevice(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePutDevice(w http.ResponseWriter, r *http.Request) {
 	var e flow.DeviceEntry
-	body, err := readBody(r)
-	if err == nil {
-		err = json.Unmarshal(body, &e)
-	}
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err)
+	if !readJSON(w, r, &e) {
 		return
 	}
 	e.Addr = r.PathValue("addr")

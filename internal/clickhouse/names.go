@@ -10,7 +10,7 @@ import (
 	"github.com/akvarelo/akvarelo/internal/flow"
 )
 
-// Reverse DNS: Akvorado only stores addresses, so device names come from PTR
+// Reverse DNS: flows only carry addresses, so device names come from PTR
 // records. Lookups never block a request: an unknown address is queued and
 // answered from the cache on a later refresh.
 const (

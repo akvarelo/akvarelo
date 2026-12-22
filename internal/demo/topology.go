@@ -1,12 +1,12 @@
-// Package demo generates deterministic flow data for the prototype
-// (milestone 1). The store implements the same flow.Store interface the
-// ClickHouse backend will.
+// Package demo generates deterministic flow data for -demo: a small company
+// network with two sites, without any connection to ClickHouse.
 package demo
 
 import (
 	"fmt"
 	"net/netip"
-	"sort"
+
+	"github.com/akvarelo/akvarelo/internal/flow"
 )
 
 // device is one device of the demo topology.
@@ -16,8 +16,7 @@ type device struct {
 	Group string
 }
 
-// netBlock is a named network, the way Akvorado knows it from its networks
-// configuration. Name, role and site are exactly the attributes Akvorado
+// netBlock is a named network, with the attributes the network list
 // carries per prefix. Networks without an entry fall back to their /24.
 type netBlock struct {
 	Prefix netip.Prefix
@@ -28,11 +27,9 @@ type netBlock struct {
 
 // topology holds the whole demo environment.
 type topology struct {
-	nets    []netBlock
-	devices []device
-	byAddr  map[string]device
-	byGroup map[string][]device
-	byName  map[string]netBlock
+	nets   []netBlock
+	byAddr map[string]device
+	byName map[string]netBlock
 }
 
 // pools are the address pools the conversation templates refer to.
@@ -67,9 +64,8 @@ type pools struct {
 // network, and a handful of external addresses.
 func buildTopology() (*topology, pools) {
 	t := &topology{
-		byAddr:  map[string]device{},
-		byGroup: map[string][]device{},
-		byName:  map[string]netBlock{},
+		byAddr: map[string]device{},
+		byName: map[string]netBlock{},
 	}
 	named := []netBlock{
 		{netip.MustParsePrefix("10.20.10.0/24"), "Server-DC", "servers", "HQ"},
@@ -79,7 +75,7 @@ func buildTopology() (*topology, pools) {
 		{netip.MustParsePrefix("10.20.21.0/24"), "Clients-Workshop", "clients", "Workshop"},
 		{netip.MustParsePrefix("10.20.40.0/24"), "IoT", "iot", "Workshop"},
 		// 10.20.50.0/24 is deliberately left out of the list: it shows what
-		// happens when Akvorado has no entry for a network.
+		// happens to a network nobody listed.
 	}
 	for _, n := range named {
 		t.nets = append(t.nets, n)
@@ -90,9 +86,7 @@ func buildTopology() (*topology, pools) {
 
 	add := func(addr, name string) string {
 		d := device{Addr: addr, Name: name, Group: t.groupOf(addr)}
-		t.devices = append(t.devices, d)
 		t.byAddr[addr] = d
-		t.byGroup[d.Group] = append(t.byGroup[d.Group], d)
 		return addr
 	}
 
@@ -148,9 +142,6 @@ func buildTopology() (*topology, pools) {
 		p.extRemote = append(p.extRemote, add(fmt.Sprintf("198.51.100.%d", i), ""))
 	}
 
-	for g := range t.byGroup {
-		sort.Slice(t.byGroup[g], func(i, j int) bool { return t.byGroup[g][i].Addr < t.byGroup[g][j].Addr })
-	}
 	return t, p
 }
 
@@ -165,7 +156,7 @@ func (t *topology) groupOf(addr string) string {
 			return n.Name
 		}
 	}
-	return autoGroup(a)
+	return flow.AutoGroup(addr)
 }
 
 // block returns the network entry behind a group name, if there is one.
@@ -174,30 +165,12 @@ func (t *topology) block(group string) (netBlock, bool) {
 	return n, ok
 }
 
-// named reports whether the group name came from the network list.
-func (t *topology) named(group string) bool {
-	_, ok := t.byName[group]
-	return ok
-}
-
 // lookup returns the device behind an address.
 func (t *topology) lookup(addr string) device {
 	if d, ok := t.byAddr[addr]; ok {
 		return d
 	}
 	return device{Addr: addr, Group: t.groupOf(addr)}
-}
-
-func autoGroup(a netip.Addr) string {
-	bits := 24
-	if !a.Is4() {
-		bits = 64
-	}
-	p, err := a.Prefix(bits)
-	if err != nil {
-		return a.String()
-	}
-	return p.String()
 }
 
 func concat(lists ...[]string) []string {

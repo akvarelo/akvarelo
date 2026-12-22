@@ -6,11 +6,11 @@
 (() => {
   'use strict';
 
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const { esc, bytes, api } = Kit;
   const lc = (s) => String(s ?? '').toLowerCase();
 
-  // field -> row keys it reads, and its kind
+  // field -> row keys it reads, and its kind. Without keys the flow table
+  // does not carry the value: no suggestions, and it does not narrow others.
   const FIELDS = {
     Addr: { keys: ['srcAddr', 'dstAddr'], kind: 'addr', hint: 'either end' },
     SrcAddr: { keys: ['srcAddr'], kind: 'addr' },
@@ -25,10 +25,15 @@
     SrcSite: { keys: ['srcSite'], kind: 'str' },
     DstSite: { keys: ['dstSite'], kind: 'str' },
     Role: { keys: ['srcRole', 'dstRole'], kind: 'str', hint: 'either end' },
+    SrcRole: { keys: ['srcRole'], kind: 'str' },
+    DstRole: { keys: ['dstRole'], kind: 'str' },
     Port: { keys: ['port'], kind: 'num' },
     Proto: { keys: ['proto'], kind: 'str' },
     Service: { keys: ['service'], kind: 'str' },
     Bytes: { keys: ['bytes'], kind: 'num', noSuggest: true },
+    SrcAS: { keys: [], kind: 'num', noSuggest: true },
+    DstAS: { keys: [], kind: 'num', noSuggest: true },
+    Exporter: { keys: [], kind: 'str', noSuggest: true },
   };
   const OPS = {
     addr: ['=', '!=', 'IN', 'NOT IN'],
@@ -43,9 +48,7 @@
   async function loadRows(win) {
     if (rows && rowsWindow === win) return rows;
     const q = new URLSearchParams({ by: 'device', limit: '5000', window: win || '24h' });
-    const res = await fetch('api/flows?' + q);
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || res.statusText);
+    const body = await api('GET', 'api/flows?' + q);
     rows = body.rows; rowsWindow = win;
     return rows;
   }
@@ -76,6 +79,7 @@
   // server does. It only steers suggestions, so rough is fine.
   function condHit(c, r) {
     const f = FIELDS[c.field];
+    if (!f.keys.length) return true;
     const vs = values(c);
     const xs = f.keys.map((k) => r[k]);
     switch (c.op) {
@@ -119,13 +123,6 @@
       }
     }
     return [...out.values()].sort((a, b) => b.bytes - a.bytes);
-  }
-
-  function fmtBytes(n) {
-    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0;
-    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-    return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + ' ' + u[i];
   }
 
   /* ---------- expression ---------- */
@@ -206,7 +203,7 @@
         (!tok || lc(s.value).includes(tok) || lc(s.label).includes(tok))).slice(0, 14);
       sugIdx = -1;
       box.innerHTML = list.map((s) => `<div data-v="${esc(s.value)}"><b>${esc(s.value)}</b>
-        <span class="muted">${esc(s.label)}</span><span class="muted fb-b">${fmtBytes(s.bytes)}</span></div>`).join('');
+        <span class="muted">${esc(s.label)}</span><span class="muted fb-b">${bytes(s.bytes)}</span></div>`).join('');
       box.hidden = !list.length;
     };
     const pickSug = (inp, v) => {
@@ -325,7 +322,7 @@
      Built-in ones come with the server; own ones are saved from a textarea. */
 
   let tplCache = null;
-  const tplLoad = (fresh) => (tplCache && !fresh ? tplCache : (tplCache = fetch('api/filter-templates').then((r) => r.json())));
+  const tplLoad = (fresh) => (tplCache && !fresh ? tplCache : (tplCache = api('GET', 'api/filter-templates')));
   const lists = new Set(); // every rendered list, refreshed after a change
 
   // templates renders the list into box. opts.textarea is the expression to
@@ -359,7 +356,7 @@
         ev.preventDefault();
         const t = all.find((x) => x.id === del.dataset.id);
         if (!t || !confirm(`Delete template "${t.name}"?`)) return;
-        await fetch('api/filter-templates/' + encodeURIComponent(t.id), { method: 'DELETE' });
+        try { await api('DELETE', 'api/filter-templates/' + encodeURIComponent(t.id)); } catch (err) { alert('Not deleted: ' + err.message); return; }
         const was = on.delete(t.id);
         tplCache = null; lists.forEach((f) => f(true));
         if (was && opts.onChange) opts.onChange();
@@ -371,10 +368,7 @@
         const name = prompt('Template name', '');
         if (!name) return;
         const id = 'u' + Date.now().toString(36);
-        const res = await fetch('api/filter-templates/' + id, {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, expr }),
-        });
-        if (!res.ok) { alert('Not saved: ' + ((await res.json().catch(() => ({}))).error || res.statusText)); return; }
+        try { await api('PUT', 'api/filter-templates/' + id, { name, expr }); } catch (err) { alert('Not saved: ' + err.message); return; }
         tplCache = null; lists.forEach((f) => f(true));
       }
     });

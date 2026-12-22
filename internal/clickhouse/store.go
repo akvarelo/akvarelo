@@ -1,9 +1,10 @@
-// Package clickhouse implements flow.Store on top of Akvorado's flows table.
+// Package clickhouse implements flow.Store on top of a flows table in
+// Akvorado's layout, as the appliance's collector and Akvorado write it.
 //
 // It talks to ClickHouse over its HTTP interface (port 8123) with the
 // standard library only. One query per time window loads every device-level
-// conversation, aggregated in ClickHouse; all Store methods then work on that
-// result in memory, the same way the demo store works on its generated flows.
+// conversation, aggregated in ClickHouse; flow.Reader then answers all Store
+// methods from that result in memory.
 // A short cache shares the result between the several Store calls one API
 // request makes.
 package clickhouse
@@ -28,7 +29,6 @@ import (
 	"time"
 
 	"github.com/akvarelo/akvarelo/internal/config"
-	"github.com/akvarelo/akvarelo/internal/filter"
 	"github.com/akvarelo/akvarelo/internal/flow"
 	"github.com/akvarelo/akvarelo/internal/netpath"
 	"github.com/akvarelo/akvarelo/internal/networks"
@@ -42,11 +42,11 @@ const cacheTTL = 30 * time.Second
 
 var identRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// record is one conversation: client to server on a server port, both
-// directions of the traffic summed up.
+// record is one conversation as loaded, before its ends are put into
+// groups (see groups).
 type record struct {
 	Src, Dst              string
-	SrcNet, DstNet        string // Akvorado network name, empty if none
+	SrcNet, DstNet        string // network name, empty if none
 	SrcRole, DstRole      string
 	SrcSite, DstSite      string
 	Port                  uint16
@@ -54,14 +54,25 @@ type record struct {
 	SrcAS, DstAS          uint32
 	SrcASName, DstASName  string
 	SrcOther, DstOther    bool   // public end outside the largest AS: group OtherAS
-	Exporter              string // Akvorado ExporterName
+	Exporter              string // column ExporterName
 	Path                  string // netpath.Local, Core, Firewall, Internet; "" without config
 	Bytes, Packets, Flows uint64
 	First, Last           time.Time
 }
 
-func (r record) srcGroup() string { return group(r.Src, r.SrcNet, r.SrcAS, r.SrcASName, r.SrcOther) }
-func (r record) dstGroup() string { return group(r.Dst, r.DstNet, r.DstAS, r.DstASName, r.DstOther) }
+// flowRecord puts both ends into their groups.
+func (r record) flowRecord() flow.Record {
+	end := func(addr, net, role, site string, as uint32, asName string, other bool) flow.End {
+		g := group(addr, net, as, asName, other)
+		return flow.End{Addr: addr, Group: g, Auto: net == "" && g == flow.AutoGroup(addr), Role: role, Site: site, AS: as}
+	}
+	return flow.Record{
+		Src:  end(r.Src, r.SrcNet, r.SrcRole, r.SrcSite, r.SrcAS, r.SrcASName, r.SrcOther),
+		Dst:  end(r.Dst, r.DstNet, r.DstRole, r.DstSite, r.DstAS, r.DstASName, r.DstOther),
+		Port: r.Port, Proto: r.Proto, Path: r.Path, Exporter: r.Exporter,
+		Bytes: r.Bytes, Packets: r.Packets, Flows: r.Flows, First: r.First, Last: r.Last,
+	}
+}
 
 // OtherAS is the one node for public addresses outside the TopAS largest
 // autonomous systems of the window (and those without a known AS), so the
@@ -107,7 +118,7 @@ func foldAS(recs []record) {
 	}
 }
 
-// group names the bubble an address belongs to: its Akvorado network, a
+// group names the bubble an address belongs to: its network, a
 // special range, for public addresses the autonomous system (one node for a
 // whole provider or scanner instead of one per /24), else the /24.
 func group(addr, net string, as uint32, asName string, other bool) string {
@@ -137,11 +148,12 @@ type window struct {
 
 type cached struct {
 	at   time.Time
-	recs []record
+	recs []flow.Record
 }
 
 // Store reads flows from ClickHouse.
 type Store struct {
+	flow.Reader
 	endpoint string
 	cfg      config.ClickHouseConfig
 	services map[int]string
@@ -152,8 +164,8 @@ type Store struct {
 	// ...). Nil switches that off. Set before the first query.
 	Paths *netpath.Live
 	// Nets names, roles and sites networks from the list at query time, so
-	// a change applies to past flows too. Akvorado's stored attributes,
-	// fixed when a flow arrived, are the fallback for addresses it misses.
+	// a change applies to past flows too. The attributes stored with the
+	// flows are the fallback for addresses it misses.
 	Nets *networks.Live
 	// Dir holds names and extra addresses entered by users; they win over
 	// reverse DNS.
@@ -183,7 +195,7 @@ func New(cfg config.ClickHouseConfig, services map[int]string, log *slog.Logger)
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Store{
+	s := &Store{
 		endpoint: ep,
 		cfg:      cfg,
 		services: services,
@@ -191,7 +203,9 @@ func New(cfg config.ClickHouseConfig, services map[int]string, log *slog.Logger)
 		log:      log,
 		names:    newResolver(cfg.ReverseDNS),
 		cache:    map[window]cached{},
-	}, nil
+	}
+	s.Reader = flow.Reader{Source: s, Services: services}
+	return s, nil
 }
 
 // endpoint turns the configured address into the HTTP URL. "host:9000" (the
@@ -367,13 +381,16 @@ func (s *Store) servicePorts() string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
-// name returns the device name of addr: entered by a user, else from PTR.
-func (s *Store) name(addr string) string {
+// DeviceName returns the name of addr: entered by a user, else from PTR.
+func (s *Store) DeviceName(addr string) string {
 	if n, ok := s.Dir.Name(addr); ok {
 		return n
 	}
 	return s.names.name(addr)
 }
+
+// Gateway returns where addr terminates; "" without gateways in the list.
+func (s *Store) Gateway(addr string) string { return s.Paths.Gateway(addr) }
 
 // NameInfo tells where the name of addr comes from: "manual", "ptr" or ""
 // (none yet), and when the PTR answer was fetched.
@@ -400,7 +417,7 @@ func (s *Store) Forget() {
 // load returns the conversations of the window, cached briefly: all of
 // them, or with a prefilter condition (pre, params) a superset of those a
 // scan keeps.
-func (s *Store) load(ctx context.Context, from, to time.Time, pre string, preParams map[string]string) ([]record, error) {
+func (s *Store) load(ctx context.Context, from, to time.Time, pre string, preParams map[string]string) ([]flow.Record, error) {
 	w := window{from: from.Unix(), to: to.Unix(), pre: pre, needle: preParams["needle"]}
 	s.mu.Lock()
 	if c, ok := s.cache[w]; ok && time.Since(c.at) < cacheTTL {
@@ -429,7 +446,7 @@ func (s *Store) load(ctx context.Context, from, to time.Time, pre string, prePar
 		}
 		srcName, dstName := "''", "''"
 		if withNames {
-			// Akvorado's dictionary of AS names, the one its console uses.
+			// The dictionary of AS names, as Akvorado and the appliance have it.
 			srcName = "dictGetOrDefault('asns', 'name', src_as, '')"
 			dstName = "dictGetOrDefault('asns', 'name', dst_as, '')"
 		}
@@ -472,18 +489,14 @@ func (s *Store) load(ctx context.Context, from, to time.Time, pre string, prePar
 	if err != nil && withPrefixes && strings.Contains(err.Error(), "asn_prefixes") {
 		// No AS table: the stored AS numbers only, and do not ask again.
 		s.noASPrefixes.Store(true)
-		if s.log != nil {
-			s.log.Info("clickhouse: no asn_prefixes dictionary, using the stored AS numbers")
-		}
+		s.log.Info("clickhouse: no asn_prefixes dictionary, using the stored AS numbers")
 		withPrefixes = false
 		err = run(withNames, withPrefixes)
 	}
 	if err != nil && withNames && strings.Contains(err.Error(), "asns") {
 		// No AS name dictionary: numbers only, and do not ask again.
 		s.noASNames.Store(true)
-		if s.log != nil {
-			s.log.Warn("clickhouse: no AS names, grouping by AS number", "error", err)
-		}
+		s.log.Warn("clickhouse: no AS names, grouping by AS number", "error", err)
 		err = run(false, withPrefixes)
 	}
 	if err != nil {
@@ -491,6 +504,10 @@ func (s *Store) load(ctx context.Context, from, to time.Time, pre string, prePar
 	}
 	recs = s.applyNetworks(recs)
 	foldAS(recs)
+	out := make([]flow.Record, len(recs))
+	for i, r := range recs {
+		out[i] = r.flowRecord()
+	}
 	s.log.Debug("clickhouse window loaded", "from", from, "to", to, "table", table, "prefilter", pre != "", "rows", len(recs), "ms", time.Since(started).Milliseconds())
 	if len(recs) >= MaxRecords {
 		s.log.Warn("clickhouse window truncated to the largest conversations", "rows", MaxRecords)
@@ -502,14 +519,13 @@ func (s *Store) load(ctx context.Context, from, to time.Time, pre string, prePar
 			delete(s.cache, k)
 		}
 	}
-	s.cache[w] = cached{at: time.Now(), recs: recs}
+	s.cache[w] = cached{at: time.Now(), recs: out}
 	s.mu.Unlock()
-	return recs, nil
+	return out, nil
 }
 
-// unmap turns ::ffff:192.0.2.1 back into 192.0.2.1.
 // applyNetworks sets the network attributes from the list and merges the
-// conversations that only differed in Akvorado's older attributes.
+// conversations that only differed in the attributes stored with them.
 func (s *Store) applyNetworks(recs []record) []record {
 	if s.Nets == nil {
 		return recs
@@ -546,6 +562,7 @@ func (s *Store) applyNetworks(recs []record) []record {
 	return out
 }
 
+// unmap turns ::ffff:192.0.2.1 back into 192.0.2.1.
 func unmap(s string) string {
 	a, err := netip.ParseAddr(s)
 	if err != nil {
@@ -574,365 +591,17 @@ func protoName(p uint8) string {
 	return strconv.Itoa(int(p))
 }
 
-// scan walks the window's conversations that pass the query's filters.
-func (s *Store) scan(ctx context.Context, q flow.Query, fn func(record)) error {
+// Records walks the window's conversations (see flow.Source).
+func (s *Store) Records(ctx context.Context, q flow.Query, fn func(flow.Record)) error {
 	pre, preParams := s.prefilter(ctx, q)
 	recs, err := s.load(ctx, q.From, q.To, pre, preParams)
 	if err != nil {
 		return err
 	}
-	needle := strings.ToLower(strings.TrimSpace(q.Search))
 	for _, r := range recs {
-		if q.Port != 0 && r.Port != q.Port {
-			continue
-		}
-		if !filter.Match(q.Filter, filterRow{r: r, services: s.services, name: s.name, paths: s.Paths}) {
-			continue
-		}
-		if needle != "" {
-			srcHit := matches(r.Src, s.name(r.Src), r.srcGroup(), needle)
-			dstHit := matches(r.Dst, s.name(r.Dst), r.dstGroup(), needle)
-			switch q.Direction {
-			case flow.DirSrc:
-				if !srcHit {
-					continue
-				}
-			case flow.DirDst:
-				if !dstHit {
-					continue
-				}
-			default:
-				if !srcHit && !dstHit {
-					continue
-				}
-			}
-		}
 		fn(r)
 	}
 	return nil
-}
-
-func matches(addr, name, group, needle string) bool {
-	return strings.Contains(strings.ToLower(addr), needle) ||
-		(name != "" && strings.Contains(strings.ToLower(name), needle)) ||
-		strings.Contains(strings.ToLower(group), needle)
-}
-
-// filterRow exposes one conversation to the advanced filter.
-type filterRow struct {
-	r        record
-	services map[int]string
-	name     func(string) string
-	paths    *netpath.Live
-}
-
-func scope(addr string) string {
-	if flow.IsInternal(addr) {
-		return flow.ScopeInternal
-	}
-	return flow.ScopeExternal
-}
-
-func (f filterRow) FilterString(field string) string {
-	r := f.r
-	switch field {
-	case "SrcAddr":
-		return r.Src
-	case "DstAddr":
-		return r.Dst
-	case "SrcName":
-		return f.name(r.Src)
-	case "DstName":
-		return f.name(r.Dst)
-	case "SrcGroup":
-		return r.srcGroup()
-	case "DstGroup":
-		return r.dstGroup()
-	case "SrcSite":
-		return r.SrcSite
-	case "DstSite":
-		return r.DstSite
-	case "SrcRole":
-		return r.SrcRole
-	case "DstRole":
-		return r.DstRole
-	case "SrcScope":
-		return scope(r.Src)
-	case "DstScope":
-		return scope(r.Dst)
-	case "Proto":
-		return r.Proto
-	case "Service":
-		return f.services[int(r.Port)]
-	case "Exporter":
-		return r.Exporter
-	case "Path":
-		return r.Path
-	case "SrcGw":
-		return f.paths.Gateway(r.Src)
-	case "DstGw":
-		return f.paths.Gateway(r.Dst)
-	}
-	return ""
-}
-
-func (f filterRow) FilterNumber(field string) int64 {
-	switch field {
-	case "Port":
-		return int64(f.r.Port)
-	case "Bytes":
-		return int64(f.r.Bytes)
-	case "SrcAS":
-		return int64(f.r.SrcAS)
-	case "DstAS":
-		return int64(f.r.DstAS)
-	}
-	return 0
-}
-
-func key(addr, group string, q flow.Query) flow.NodeKey {
-	if q.IsExpanded(group) {
-		return flow.NodeKey{Kind: flow.KindDevice, Group: group, Addr: addr}
-	}
-	return flow.NodeKey{Kind: flow.KindGroup, Group: group}
-}
-
-type aggKey struct {
-	src, dst string
-	port     uint16
-	proto    string
-	path     string
-}
-
-// Aggregate returns the graph edges at the resolution the query asks for.
-func (s *Store) Aggregate(ctx context.Context, q flow.Query) ([]flow.Agg, error) {
-	if err := q.Validate(); err != nil {
-		return nil, err
-	}
-	acc := map[aggKey]*flow.Agg{}
-	err := s.scan(ctx, q, func(r record) {
-		src := key(r.Src, r.srcGroup(), q)
-		dst := key(r.Dst, r.dstGroup(), q)
-		k := aggKey{src.ID(), dst.ID(), r.Port, r.Proto, r.Path}
-		a, ok := acc[k]
-		if !ok {
-			a = &flow.Agg{Src: src, Dst: dst, Port: r.Port, Proto: r.Proto, Path: r.Path}
-			acc[k] = a
-		}
-		a.Bytes += r.Bytes
-		a.Packets += r.Packets
-		a.Flows += r.Flows
-	})
-	if err != nil {
-		return nil, err
-	}
-	out := make([]flow.Agg, 0, len(acc))
-	for _, a := range acc {
-		out = append(out, *a)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Bytes != out[j].Bytes {
-			return out[i].Bytes > out[j].Bytes
-		}
-		return out[i].Src.ID()+out[i].Dst.ID() < out[j].Src.ID()+out[j].Dst.ID()
-	})
-	return out, nil
-}
-
-// Groups returns every group active in the window, with Akvorado's role and
-// site.
-func (s *Store) Groups(ctx context.Context, q flow.Query) ([]flow.GroupInfo, error) {
-	if err := q.Validate(); err != nil {
-		return nil, err
-	}
-	type acc struct {
-		info  flow.GroupInfo
-		addrs map[string]struct{}
-	}
-	seen := map[string]*acc{}
-	note := func(g, addr, net, role, site string) {
-		a, ok := seen[g]
-		if !ok {
-			auto := net == "" && g == flow.AutoGroup(addr)
-			a = &acc{info: flow.GroupInfo{Name: g, Auto: auto, Private: true}, addrs: map[string]struct{}{}}
-			seen[g] = a
-		}
-		if a.info.Role == "" {
-			a.info.Role = role
-		}
-		if a.info.Site == "" {
-			a.info.Site = site
-		}
-		if _, ok := a.addrs[addr]; !ok {
-			a.addrs[addr] = struct{}{}
-			if !flow.IsInternal(addr) {
-				a.info.Private = false
-			}
-		}
-	}
-	if err := s.scan(ctx, q, func(r record) {
-		note(r.srcGroup(), r.Src, r.SrcNet, r.SrcRole, r.SrcSite)
-		note(r.dstGroup(), r.Dst, r.DstNet, r.DstRole, r.DstSite)
-	}); err != nil {
-		return nil, err
-	}
-	out := make([]flow.GroupInfo, 0, len(seen))
-	for _, a := range seen {
-		a.info.Devices = len(a.addrs)
-		out = append(out, a.info)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out, nil
-}
-
-// Devices returns the addresses of the given groups seen in the window.
-func (s *Store) Devices(ctx context.Context, q flow.Query, groups map[string]bool) ([]flow.DeviceInfo, error) {
-	if err := q.Validate(); err != nil {
-		return nil, err
-	}
-	type key struct{ group, addr string }
-	seen := map[key]struct{}{}
-	if err := s.scan(ctx, q, func(r record) {
-		if g := r.srcGroup(); groups[g] {
-			seen[key{g, r.Src}] = struct{}{}
-		}
-		if g := r.dstGroup(); groups[g] {
-			seen[key{g, r.Dst}] = struct{}{}
-		}
-	}); err != nil {
-		return nil, err
-	}
-	out := make([]flow.DeviceInfo, 0, len(seen))
-	for k := range seen {
-		out = append(out, flow.DeviceInfo{Addr: k.addr, Group: k.group, Name: s.name(k.addr)})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Group != out[j].Group {
-			return out[i].Group < out[j].Group
-		}
-		return out[i].Addr < out[j].Addr
-	})
-	return out, nil
-}
-
-// ServicePeers counts distinct clients per server address and port in the
-// expanded groups.
-func (s *Store) ServicePeers(ctx context.Context, q flow.Query) ([]flow.PeerCount, error) {
-	if err := q.Validate(); err != nil {
-		return nil, err
-	}
-	if len(q.Expanded) == 0 {
-		return nil, nil
-	}
-	type pk struct {
-		addr  string
-		port  uint16
-		proto string
-	}
-	acc := map[pk]map[string]struct{}{}
-	if err := s.scan(ctx, q, func(r record) {
-		if !q.IsExpanded(r.dstGroup()) {
-			return
-		}
-		k := pk{r.Dst, r.Port, r.Proto}
-		set, ok := acc[k]
-		if !ok {
-			set = map[string]struct{}{}
-			acc[k] = set
-		}
-		set[r.Src] = struct{}{}
-	}); err != nil {
-		return nil, err
-	}
-	out := make([]flow.PeerCount, 0, len(acc))
-	for k, set := range acc {
-		out = append(out, flow.PeerCount{Addr: k.addr, Port: k.port, Proto: k.proto, Peers: len(set)})
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Addr != out[j].Addr {
-			return out[i].Addr < out[j].Addr
-		}
-		return out[i].Port < out[j].Port
-	})
-	return out, nil
-}
-
-// GroupsWithDevice returns the groups in which the search term matches an
-// address.
-func (s *Store) GroupsWithDevice(ctx context.Context, q flow.Query) ([]string, error) {
-	if err := q.Validate(); err != nil {
-		return nil, err
-	}
-	needle := strings.ToLower(strings.TrimSpace(q.Search))
-	if needle == "" {
-		return nil, nil
-	}
-	plain := q
-	plain.Search = ""
-	seen := map[string]struct{}{}
-	if err := s.scan(ctx, plain, func(r record) {
-		if matches(r.Src, s.name(r.Src), "", needle) {
-			seen[r.srcGroup()] = struct{}{}
-		}
-		if matches(r.Dst, s.name(r.Dst), "", needle) {
-			seen[r.dstGroup()] = struct{}{}
-		}
-	}); err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, len(seen))
-	for g := range seen {
-		out = append(out, g)
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
-// Conversations lists every device pair and server port of the window, for
-// the coverage view.
-func (s *Store) Conversations(ctx context.Context, q flow.Query) ([]flow.Conversation, error) {
-	if err := q.Validate(); err != nil {
-		return nil, err
-	}
-	type ck struct {
-		src, dst string
-		port     uint16
-		proto    string
-	}
-	acc := map[ck]*flow.Conversation{}
-	if err := s.scan(ctx, q, func(r record) {
-		k := ck{r.Src, r.Dst, r.Port, r.Proto}
-		c, ok := acc[k]
-		if !ok {
-			c = &flow.Conversation{
-				SrcAddr: r.Src, SrcName: s.name(r.Src), SrcGroup: r.srcGroup(), SrcSite: r.SrcSite, SrcRole: r.SrcRole,
-				DstAddr: r.Dst, DstName: s.name(r.Dst), DstGroup: r.dstGroup(), DstSite: r.DstSite, DstRole: r.DstRole,
-				Port: r.Port, Proto: r.Proto, FirstSeen: r.First, LastSeen: r.Last,
-			}
-			acc[k] = c
-		}
-		c.Bytes += r.Bytes
-		c.Flows += r.Flows
-		if r.First.Before(c.FirstSeen) {
-			c.FirstSeen = r.First
-		}
-		if r.Last.After(c.LastSeen) {
-			c.LastSeen = r.Last
-		}
-	}); err != nil {
-		return nil, err
-	}
-	out := make([]flow.Conversation, 0, len(acc))
-	for _, c := range acc {
-		out = append(out, *c)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Bytes != out[j].Bytes {
-			return out[i].Bytes > out[j].Bytes
-		}
-		return out[i].SrcAddr+out[i].DstAddr < out[j].SrcAddr+out[j].DstAddr
-	})
-	return out, nil
 }
 
 var _ flow.Store = (*Store)(nil)

@@ -1,0 +1,365 @@
+package flow
+
+import (
+	"context"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/akvarelo/akvarelo/internal/filter"
+)
+
+// End is one side of a Record.
+type End struct {
+	Addr  string
+	Group string // the bubble the address belongs to
+	Auto  bool   // Group is the automatic /24 or /64
+	Role  string
+	Site  string
+	AS    uint32
+}
+
+// Record is one conversation, client to server on a server port, with both
+// directions of the traffic summed up.
+type Record struct {
+	Src, Dst              End
+	Port                  uint16
+	Proto                 string
+	Path                  string // see package netpath; "" when unknown
+	Exporter              string
+	Bytes, Packets, Flows uint64
+	First, Last           time.Time
+}
+
+// Source is what a store has to provide itself; Reader makes the queries of
+// Store out of it.
+type Source interface {
+	// Records walks the records of the query's window. It may use the
+	// search and port to leave out records that cannot match, but need not:
+	// Reader decides on every record.
+	Records(ctx context.Context, q Query, fn func(Record)) error
+	// DeviceName returns the name of a device, "" when it has none.
+	DeviceName(addr string) string
+	// Gateway returns where an address terminates (see package netpath).
+	Gateway(addr string) string
+}
+
+// Reader implements the queries of Store and ConversationSource on a Source,
+// in memory. Stores embed it.
+type Reader struct {
+	Source Source
+	// Services resolves a port for the Service field of the filter.
+	Services map[int]string
+}
+
+// scan walks the records that pass the query's filters.
+func (rd Reader) scan(ctx context.Context, q Query, fn func(Record)) error {
+	if err := q.Validate(); err != nil {
+		return err
+	}
+	needle := strings.ToLower(strings.TrimSpace(q.Search))
+	hit := func(e End) bool {
+		return rd.deviceMatches(e.Addr, needle) || strings.Contains(strings.ToLower(e.Group), needle)
+	}
+	return rd.Source.Records(ctx, q, func(r Record) {
+		if q.Port != 0 && r.Port != q.Port {
+			return
+		}
+		if !filter.Match(q.Filter, filterRow{r, rd}) {
+			return
+		}
+		if needle != "" {
+			src := q.Direction != DirDst && hit(r.Src)
+			if !src && (q.Direction == DirSrc || !hit(r.Dst)) {
+				return
+			}
+		}
+		fn(r)
+	})
+}
+
+// deviceMatches compares the search term (lower case) with address and name.
+func (rd Reader) deviceMatches(addr, needle string) bool {
+	return strings.Contains(strings.ToLower(addr), needle) ||
+		strings.Contains(strings.ToLower(rd.Source.DeviceName(addr)), needle)
+}
+
+// filterRow exposes one record to the advanced filter.
+type filterRow struct {
+	Record
+	rd Reader
+}
+
+func (f filterRow) FilterString(field string) string {
+	switch field {
+	case "Proto":
+		return f.Proto
+	case "Service":
+		return f.rd.Services[int(f.Port)]
+	case "Exporter":
+		return f.Exporter
+	case "Path":
+		return f.Path
+	}
+	e := f.Src
+	if strings.HasPrefix(field, "Dst") {
+		e = f.Dst
+	}
+	switch strings.TrimPrefix(strings.TrimPrefix(field, "Src"), "Dst") {
+	case "Addr":
+		return e.Addr
+	case "Name":
+		return f.rd.Source.DeviceName(e.Addr)
+	case "Group":
+		return e.Group
+	case "Site":
+		return e.Site
+	case "Role":
+		return e.Role
+	case "Scope":
+		return scopeOf(IsInternal(e.Addr))
+	case "Gw":
+		return f.rd.Source.Gateway(e.Addr)
+	}
+	return ""
+}
+
+func (f filterRow) FilterNumber(field string) int64 {
+	switch field {
+	case "Port":
+		return int64(f.Port)
+	case "Bytes":
+		return int64(f.Bytes)
+	case "SrcAS":
+		return int64(f.Src.AS)
+	case "DstAS":
+		return int64(f.Dst.AS)
+	}
+	return 0
+}
+
+// key resolves an end at the resolution the query asks for.
+func (e End) key(q Query) NodeKey {
+	if q.IsExpanded(e.Group) {
+		return NodeKey{Kind: KindDevice, Group: e.Group, Addr: e.Addr}
+	}
+	return NodeKey{Kind: KindGroup, Group: e.Group}
+}
+
+// Aggregate returns the graph's edges at the resolution the query asks for,
+// largest first.
+func (rd Reader) Aggregate(ctx context.Context, q Query) ([]Agg, error) {
+	type key struct {
+		src, dst    string
+		port        uint16
+		proto, path string
+	}
+	acc := map[key]*Agg{}
+	err := rd.scan(ctx, q, func(r Record) {
+		src, dst := r.Src.key(q), r.Dst.key(q)
+		k := key{src.ID(), dst.ID(), r.Port, r.Proto, r.Path}
+		a, ok := acc[k]
+		if !ok {
+			a = &Agg{Src: src, Dst: dst, Port: r.Port, Proto: r.Proto, Path: r.Path}
+			acc[k] = a
+		}
+		a.Bytes += r.Bytes
+		a.Packets += r.Packets
+		a.Flows += r.Flows
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Agg, 0, len(acc))
+	for _, a := range acc {
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bytes != out[j].Bytes {
+			return out[i].Bytes > out[j].Bytes
+		}
+		return out[i].Src.ID()+out[i].Dst.ID() < out[j].Src.ID()+out[j].Dst.ID()
+	})
+	return out, nil
+}
+
+// Groups returns every group active in the window, by name.
+func (rd Reader) Groups(ctx context.Context, q Query) ([]GroupInfo, error) {
+	type group struct {
+		info  GroupInfo
+		addrs map[string]struct{}
+	}
+	seen := map[string]*group{}
+	note := func(e End) {
+		g, ok := seen[e.Group]
+		if !ok {
+			g = &group{info: GroupInfo{Name: e.Group, Auto: e.Auto, Private: true}, addrs: map[string]struct{}{}}
+			seen[e.Group] = g
+		}
+		if g.info.Role == "" {
+			g.info.Role = e.Role
+		}
+		if g.info.Site == "" {
+			g.info.Site = e.Site
+		}
+		if _, ok := g.addrs[e.Addr]; !ok {
+			g.addrs[e.Addr] = struct{}{}
+			// private when every address seen is private
+			g.info.Private = g.info.Private && IsInternal(e.Addr)
+		}
+	}
+	if err := rd.scan(ctx, q, func(r Record) {
+		note(r.Src)
+		note(r.Dst)
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]GroupInfo, 0, len(seen))
+	for _, g := range seen {
+		g.info.Devices = len(g.addrs)
+		out = append(out, g.info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// Devices returns the devices of the given groups seen in the window, by
+// group and address.
+func (rd Reader) Devices(ctx context.Context, q Query, groups map[string]bool) ([]DeviceInfo, error) {
+	type key struct{ group, addr string }
+	seen := map[key]struct{}{}
+	note := func(e End) {
+		if groups[e.Group] {
+			seen[key{e.Group, e.Addr}] = struct{}{}
+		}
+	}
+	if err := rd.scan(ctx, q, func(r Record) {
+		note(r.Src)
+		note(r.Dst)
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]DeviceInfo, 0, len(seen))
+	for k := range seen {
+		out = append(out, DeviceInfo{Addr: k.addr, Group: k.group, Name: rd.Source.DeviceName(k.addr)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Group != out[j].Group {
+			return out[i].Group < out[j].Group
+		}
+		return out[i].Addr < out[j].Addr
+	})
+	return out, nil
+}
+
+// ServicePeers counts, per device of an expanded group and per port, the
+// distinct clients: always at address level, also when the client is drawn
+// inside a collapsed group.
+func (rd Reader) ServicePeers(ctx context.Context, q Query) ([]PeerCount, error) {
+	if len(q.Expanded) == 0 {
+		return nil, nil
+	}
+	type key struct {
+		addr  string
+		port  uint16
+		proto string
+	}
+	acc := map[key]map[string]struct{}{}
+	if err := rd.scan(ctx, q, func(r Record) {
+		if !q.IsExpanded(r.Dst.Group) {
+			return
+		}
+		k := key{r.Dst.Addr, r.Port, r.Proto}
+		if acc[k] == nil {
+			acc[k] = map[string]struct{}{}
+		}
+		acc[k][r.Src.Addr] = struct{}{}
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]PeerCount, 0, len(acc))
+	for k, set := range acc {
+		out = append(out, PeerCount{Addr: k.addr, Port: k.port, Proto: k.proto, Peers: len(set)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Addr != out[j].Addr {
+			return out[i].Addr < out[j].Addr
+		}
+		return out[i].Port < out[j].Port
+	})
+	return out, nil
+}
+
+// GroupsWithDevice returns the groups in which the search term matches a
+// device by address or name, not merely the group name.
+func (rd Reader) GroupsWithDevice(ctx context.Context, q Query) ([]string, error) {
+	needle := strings.ToLower(strings.TrimSpace(q.Search))
+	if needle == "" {
+		return nil, nil
+	}
+	// Either end counts: someone searching for dc01 wants its group open,
+	// whatever the direction.
+	q.Direction = DirAny
+	seen := map[string]struct{}{}
+	note := func(e End) {
+		if rd.deviceMatches(e.Addr, needle) {
+			seen[e.Group] = struct{}{}
+		}
+	}
+	if err := rd.scan(ctx, q, func(r Record) {
+		note(r.Src)
+		note(r.Dst)
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(seen))
+	for g := range seen {
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// Conversations returns every device pair and server port of the window with
+// first and last sighting, largest first.
+func (rd Reader) Conversations(ctx context.Context, q Query) ([]Conversation, error) {
+	type key struct {
+		src, dst string
+		port     uint16
+		proto    string
+	}
+	acc := map[key]*Conversation{}
+	if err := rd.scan(ctx, q, func(r Record) {
+		k := key{r.Src.Addr, r.Dst.Addr, r.Port, r.Proto}
+		c, ok := acc[k]
+		if !ok {
+			c = &Conversation{
+				SrcAddr: r.Src.Addr, SrcName: rd.Source.DeviceName(r.Src.Addr), SrcGroup: r.Src.Group, SrcSite: r.Src.Site, SrcRole: r.Src.Role,
+				DstAddr: r.Dst.Addr, DstName: rd.Source.DeviceName(r.Dst.Addr), DstGroup: r.Dst.Group, DstSite: r.Dst.Site, DstRole: r.Dst.Role,
+				Port: r.Port, Proto: r.Proto, FirstSeen: r.First, LastSeen: r.Last,
+			}
+			acc[k] = c
+		}
+		c.Bytes += r.Bytes
+		c.Flows += r.Flows
+		if r.First.Before(c.FirstSeen) {
+			c.FirstSeen = r.First
+		}
+		if r.Last.After(c.LastSeen) {
+			c.LastSeen = r.Last
+		}
+	}); err != nil {
+		return nil, err
+	}
+	out := make([]Conversation, 0, len(acc))
+	for _, c := range acc {
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bytes != out[j].Bytes {
+			return out[i].Bytes > out[j].Bytes
+		}
+		return out[i].SrcAddr+out[i].DstAddr < out[j].SrcAddr+out[j].DstAddr
+	})
+	return out, nil
+}

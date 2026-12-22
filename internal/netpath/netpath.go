@@ -5,7 +5,6 @@
 package netpath
 
 import (
-	"fmt"
 	"net/netip"
 	"sort"
 	"sync/atomic"
@@ -32,9 +31,6 @@ const (
 	// Internet: one end outside the private address space.
 	Internet = "internet"
 )
-
-// Paths lists the path values, for the UI.
-var Paths = []string{Local, Core, Firewall, Internet}
 
 type entry struct {
 	prefix netip.Prefix
@@ -70,14 +66,6 @@ func New(firewall, core []netip.Prefix) *Classifier {
 	}
 	sort.SliceStable(c.nets, func(i, j int) bool { return c.nets[i].prefix.Bits() > c.nets[j].prefix.Bits() })
 	return c
-}
-
-// Networks returns how many prefixes the classifier knows.
-func (c *Classifier) Networks() int {
-	if c == nil {
-		return 0
-	}
-	return len(c.nets)
 }
 
 func notRouted(a netip.Addr) bool {
@@ -137,23 +125,6 @@ func (c *Classifier) Path(src, dst string) string {
 		return Firewall
 	}
 	return Core
-}
-
-// ParsePrefixes parses CIDR strings; a bare address counts as a host route.
-func ParsePrefixes(list []string) ([]netip.Prefix, error) {
-	out := make([]netip.Prefix, 0, len(list))
-	for _, s := range list {
-		p, err := netip.ParsePrefix(s)
-		if err != nil {
-			a, aerr := netip.ParseAddr(s)
-			if aerr != nil {
-				return nil, fmt.Errorf("netpath: %q is no prefix", s)
-			}
-			p = netip.PrefixFrom(a, a.BitLen())
-		}
-		out = append(out, p)
-	}
-	return out, nil
 }
 
 // Live holds a classifier that can be replaced while flows are being

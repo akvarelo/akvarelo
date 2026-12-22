@@ -3,33 +3,7 @@
 (() => {
   'use strict';
 
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const bytes = (n) => {
-    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0;
-    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-    return `${n.toFixed(n < 10 && i ? 1 : 0)} ${u[i]}`;
-  };
-  const ago = (t) => {
-    if (!t) return '';
-    const s = (Date.now() - new Date(t)) / 1000;
-    if (s < 90) return 'just now';
-    if (s < 5400) return `${Math.round(s / 60)} min ago`;
-    if (s < 129600) return `${Math.round(s / 3600)} h ago`;
-    return `${Math.round(s / 86400)} d ago`;
-  };
-
-  async function api(method, url, body) {
-    const res = await fetch(url, {
-      method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
-    return res.status === 204 ? null : res.json();
-  }
+  const { $, esc, bytes, ago, api, showErr } = Kit;
 
   /* ---------- networks ---------- */
 
@@ -99,16 +73,13 @@
     renderNetworks();
   });
   $('net-save').addEventListener('click', async () => {
-    $('net-err').hidden = true;
+    showErr('net-err');
     try {
       nets = await api('PUT', 'api/networks', readNetworks());
       renderNetworks();
       $('net-info').textContent = 'Saved.';
       loadNetworks();
-    } catch (err) {
-      $('net-err').textContent = err.message;
-      $('net-err').hidden = false;
-    }
+    } catch (err) { showErr('net-err', err); }
   });
 
   /* ---------- devices ---------- */
@@ -141,7 +112,7 @@
   // edit loads what the server knows about addr into the form, including the
   // current PTR name, so a manual name can start from it.
   async function edit(addr) {
-    $('d-err').hidden = true;
+    showErr('d-err');
     try {
       const d = await api('GET', 'api/devices/' + encodeURIComponent(addr));
       const main = d.main || d.addr;
@@ -151,10 +122,7 @@
         (d.shown ? `Shown as "${d.shown}" (${src}${d.ptr_at ? ', ' + ago(d.ptr_at) : ''}).` : 'No name known.');
       if (!d.has_entry && d.source === 'ptr') $('d-name').placeholder = d.shown;
       $('d-name').focus();
-    } catch (err) {
-      $('d-err').textContent = err.message;
-      $('d-err').hidden = false;
-    }
+    } catch (err) { showErr('d-err', err); }
   }
 
   $('dev-body').addEventListener('click', async (ev) => {
@@ -162,7 +130,8 @@
     if (e) { edit(e.dataset.edit); return; }
     const d = ev.target.closest('[data-del]');
     if (d && confirm(`Delete the entry of ${d.dataset.del}?`)) {
-      await api('DELETE', 'api/devices/' + encodeURIComponent(d.dataset.del)).catch((err) => alert(err.message));
+      showErr('d-err');
+      await api('DELETE', 'api/devices/' + encodeURIComponent(d.dataset.del)).catch((err) => showErr('d-err', err));
       loadDevices();
     }
   });
@@ -171,7 +140,7 @@
 
   $('dev-form').addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    $('d-err').hidden = true;
+    showErr('d-err');
     const addr = $('d-addr').value.trim();
     const body = {
       name: $('d-name').value.trim(),
@@ -183,10 +152,7 @@
       fill({});
       $('d-info').textContent = `Saved ${addr}.`;
       loadDevices();
-    } catch (err) {
-      $('d-err').textContent = err.message;
-      $('d-err').hidden = false;
-    }
+    } catch (err) { showErr('d-err', err); }
   });
 
   // #devices&addr=192.0.2.1 opens the form for that device (link from the graph).
@@ -259,16 +225,13 @@
     renderExporters();
   });
   $('exp-save').addEventListener('click', async () => {
-    $('exp-err').hidden = true;
+    showErr('exp-err');
     try {
       exps = await api('PUT', 'api/exporters', readExporters());
       renderExporters();
       renderSeen();
       $('exp-info').textContent = 'Saved. New flows carry the names within a minute.';
-    } catch (err) {
-      $('exp-err').textContent = err.message;
-      $('exp-err').hidden = false;
-    }
+    } catch (err) { showErr('exp-err', err); }
   });
 
   Kit.settings();

@@ -17,7 +17,7 @@ type Config struct {
 	Services   map[int]string   `yaml:"services"`
 }
 
-// ClickHouseConfig describes the read-only access to the Akvorado database,
+// ClickHouseConfig describes the read-only access to the flow database,
 // over ClickHouse's HTTP interface. Ignored in demo mode.
 type ClickHouseConfig struct {
 	Addr     string        `yaml:"addr"`
@@ -49,7 +49,7 @@ type GraphConfig struct {
 	// address space inside and the internet outside, "off" leaves placement to
 	// the layout.
 	Rings string `yaml:"rings"`
-	// Clusters draws bubbles inside the internal ring, one per Akvorado
+	// Clusters draws bubbles inside the internal ring, one per network
 	// attribute: "site", "role", "site-role" (roles nested in sites) or
 	// "none".
 	Clusters string `yaml:"clusters"`
@@ -185,6 +185,12 @@ func merge(cfg *Config, file Config) {
 	}
 	if file.ClickHouse.Timeout > 0 {
 		cfg.ClickHouse.Timeout = file.ClickHouse.Timeout
+	}
+	if file.ClickHouse.Rollup != "" {
+		cfg.ClickHouse.Rollup = file.ClickHouse.Rollup
+	}
+	if file.ClickHouse.RollupAfter > 0 {
+		cfg.ClickHouse.RollupAfter = file.ClickHouse.RollupAfter
 	}
 	if file.ClickHouse.ReverseDNS != "" {
 		cfg.ClickHouse.ReverseDNS = file.ClickHouse.ReverseDNS

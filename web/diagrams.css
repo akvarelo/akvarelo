@@ -1,4 +1,4 @@
-/* Diagram builder (demo). Builds on style.css. */
+/* Diagram builder and filter builder; builds on style.css. */
 
 /* view tabs above the canvas */
 .main { grid-template-rows: auto 1fr auto; position: relative; }
@@ -75,7 +75,7 @@
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--bg-panel);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 35%);
   font-size: 13px;
 }
 .fb-pop header, .fb-pop footer, .fb-row { display: flex; align-items: center; gap: 6px; }
@@ -158,7 +158,6 @@
 .conn:hover { background: var(--bg-raised); }
 .conn .ports { color: var(--fg-muted); font-size: 11.5px; }
 
-
 .mm {
   width: 100%;
   box-sizing: border-box;
@@ -178,7 +177,6 @@
 .st-partial, .conn.st-partial .ic { color: var(--warn); }
 .st-none, .conn.st-none .ic { color: var(--warn); opacity: .85; }
 .conn.st-full .ic { color: var(--server); }
-.dg-side .acts button.primary { color: #fff; }
 
 #f-expr {
   width: 100%; box-sizing: border-box; padding: 6px 8px;
@@ -203,4 +201,4 @@ button.danger { border-color: var(--danger); color: var(--danger); }
 .ft-item { justify-content: flex-start; }
 .ft-item span { flex: 1; }
 .ft-del { background: none; border: 0; color: var(--fg-muted); cursor: pointer; padding: 0 4px; }
-.ft-del:hover { color: var(--danger, #e5484d); }
+.ft-del:hover { color: var(--danger); }

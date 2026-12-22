@@ -63,3 +63,17 @@ func TestLoadMissingFile(t *testing.T) {
 		t.Fatal("a missing file must be an error")
 	}
 }
+
+func TestLoadRollup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "akvarelo.yaml")
+	if err := os.WriteFile(path, []byte("clickhouse:\n  rollup: flows_1h\n  rollup_after: 3h\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClickHouse.Rollup != "flows_1h" || cfg.ClickHouse.RollupAfter != 3*time.Hour {
+		t.Errorf("rollup settings ignored: %+v", cfg.ClickHouse)
+	}
+}

@@ -37,10 +37,10 @@ func TestScanRespectsWindow(t *testing.T) {
 	s := New(nil)
 	q := window(10 * time.Minute)
 	count := 0
-	if _, err := s.scan(context.Background(), q, func(r record) {
+	if err := s.Records(context.Background(), q, func(r flow.Record) {
 		count++
-		if r.TS.Before(q.From) || !r.TS.Before(q.To) {
-			t.Fatalf("record outside the window: %s", r.TS)
+		if r.First.Before(q.From) || !r.First.Before(q.To) {
+			t.Fatalf("record outside the window: %s", r.First)
 		}
 	}); err != nil {
 		t.Fatal(err)

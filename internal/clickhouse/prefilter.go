@@ -57,7 +57,7 @@ func (s *Store) prefilter(ctx context.Context, q flow.Query) (string, map[string
 }
 
 // searchCondition: one end of the conversation matches the needle by
-// address, name or group (see scan). ok is false when no safe condition
+// address, name or group (see flow.Reader). ok is false when no safe condition
 // exists.
 func (s *Store) searchCondition(ctx context.Context, needle string) (string, bool) {
 	// IPv6 text, prefixes and the special groups: load everything.

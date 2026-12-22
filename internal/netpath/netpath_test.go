@@ -6,9 +6,9 @@ import (
 )
 
 func pfx(s ...string) []netip.Prefix {
-	out, err := ParsePrefixes(s)
-	if err != nil {
-		panic(err)
+	out := make([]netip.Prefix, len(s))
+	for i, p := range s {
+		out[i] = netip.MustParsePrefix(p)
 	}
 	return out
 }
@@ -42,17 +42,7 @@ func TestPath(t *testing.T) {
 
 func TestNil(t *testing.T) {
 	var c *Classifier
-	if c.Path("10.0.0.1", "203.0.113.8") != "" || c.Gateway("10.0.0.1") != "" || c.Networks() != 0 {
+	if c.Path("10.0.0.1", "203.0.113.8") != "" || c.Gateway("10.0.0.1") != "" {
 		t.Fatal("nil classifier must stay silent")
-	}
-}
-
-func TestParsePrefixes(t *testing.T) {
-	p, err := ParsePrefixes([]string{"10.0.0.1", "10.1.0.0/16"})
-	if err != nil || p[0].Bits() != 32 || p[1].Bits() != 16 {
-		t.Fatalf("%v %v", p, err)
-	}
-	if _, err := ParsePrefixes([]string{"nope"}); err == nil {
-		t.Fatal("want error")
 	}
 }

@@ -49,7 +49,7 @@ func run() error {
 		expPath    = flag.String("exporters", "", "exporter list to edit in the settings (name, sampling rate); empty: none")
 		logout     = flag.String("logout", "", "logout URL of the login proxy in front (e.g. /auth/logout), shown as a button in the header")
 		home       = flag.String("home", "", "URL of a launcher with all tools (e.g. the appliance's /), shown as an apps icon in the header")
-		dbPath     = flag.String("db", "akvarelo.db", "SQLite file for diagrams, objects and filter templates")
+		dbPath     = flag.String("db", "akvarelo.db", "SQLite file for diagrams, objects, filter templates and device names")
 		logLevel   = flag.String("log-level", "info", "debug, info, warn or error")
 		showVer    = flag.Bool("version", false, "print the version and exit")
 	)
@@ -81,25 +81,10 @@ func run() error {
 		cfg.ClickHouse.Rollup = *rollup
 	}
 
-	// The network list may change while running (edited in the web UI, or
-	// written by another program): the classifier is replaced and cached
-	// windows dropped.
 	paths := &netpath.Live{}
 	known := &networks.Live{}
-	var forget func()
-	nets, err := networks.Watch(*netsPath, 10*time.Second, func(list []networks.Network) {
-		paths.Set(networks.Classifier(list))
-		known.Set(list)
-		log.Info("networks loaded", "file", *netsPath, "count", len(list))
-		if forget != nil {
-			forget()
-		}
-	}, func(err error) { log.Warn("networks", "error", err) })
-	if err != nil {
-		return err
-	}
 	dir := &flow.Directory{}
-
+	forget := func() {} // drops cached windows
 	var (
 		store flow.Store
 		mode  string
@@ -131,6 +116,19 @@ func run() error {
 		}
 		cancel()
 	}
+	// The network list may change while running (edited in the web UI, or
+	// written by another program): the classifier is replaced and cached
+	// windows dropped.
+	nets, err := networks.Watch(*netsPath, 10*time.Second, func(list []networks.Network) {
+		paths.Set(networks.Classifier(list))
+		known.Set(list)
+		log.Info("networks loaded", "file", *netsPath, "count", len(list))
+		forget()
+	}, func(err error) { log.Warn("networks", "error", err) })
+	if err != nil {
+		return err
+	}
+
 	defer func() {
 		if err := store.Close(); err != nil {
 			log.Warn("closing store", "error", err)
@@ -149,32 +147,31 @@ func run() error {
 		return err
 	}
 
+	var exporterList *exporters.File
+	if *expPath != "" {
+		exporterList = exporters.Open(*expPath)
+	}
+	saveNetworks := nets.Save
+	if *netsRO {
+		saveNetworks = nil
+	}
+
 	srv := &http.Server{
 		Addr: cfg.Listen,
 		Handler: httpapi.New(httpapi.Options{
-			Config:   cfg,
-			Store:    store,
-			Assets:   assets,
-			Logger:   log,
-			Version:  version,
-			Mode:     mode,
-			State:    db,
-			Dir:      dir,
-			Networks: nets.List,
-			Exporters: func() *exporters.File {
-				if *expPath == "" {
-					return nil
-				}
-				return exporters.Open(*expPath)
-			}(),
-			SaveNetworks: func() func([]networks.Network) error {
-				if *netsRO {
-					return nil
-				}
-				return nets.Save
-			}(),
-			Home:   *home,
-			Logout: *logout,
+			Config:       cfg,
+			Store:        store,
+			Assets:       assets,
+			Logger:       log,
+			Version:      version,
+			Mode:         mode,
+			State:        db,
+			Dir:          dir,
+			Networks:     nets.List,
+			Exporters:    exporterList,
+			SaveNetworks: saveNetworks,
+			Home:         *home,
+			Logout:       *logout,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      60 * time.Second,

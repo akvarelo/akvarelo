@@ -1,4 +1,4 @@
-// kit.js: the header shared by Akvarelo, Akvokluzo and the appliance.
+// kit.js: header, settings layout and small helpers shared by Akvarelo, Akvokluzo and the appliance.
 // Source: appliance/ui/kit.js; copied into each tool by ui/sync.sh, do not
 // edit the copies.
 //
@@ -29,6 +29,57 @@
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
     ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  const $ = (id) => document.getElementById(id);
+
+  const num = (n) => (n ?? 0).toLocaleString('en-US');
+
+  // bytes: 1234567 -> "1.2 MB" (steps of 1000).
+  const bytes = (n) => {
+    const u = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
+    let i = 0;
+    for (n = Number(n) || 0; n >= 1000 && i < u.length - 1; i++) n /= 1000;
+    return `${n.toFixed(i && n < 10 ? 1 : 0)} ${u[i]}`;
+  };
+
+  const ago = (t) => {
+    if (!t) return '';
+    const s = (Date.now() - new Date(t)) / 1000;
+    if (s < 90) return 'just now';
+    if (s < 5400) return `${Math.round(s / 60)} min ago`;
+    if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} d ago`;
+  };
+
+  // api calls a JSON API and returns the answer (null for 204); errors
+  // carry the server's message. opts: raw sends body as it is (a file),
+  // keepalive lets the request outlive the page.
+  async function api(method, url, body, opts = {}) {
+    const json = body !== undefined && !opts.raw;
+    const res = await fetch(url, {
+      method,
+      headers: json ? { 'Content-Type': 'application/json' } : {},
+      body: json ? JSON.stringify(body) : body,
+      keepalive: !!opts.keepalive,
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText || `error ${res.status}`);
+    return res.status === 204 ? null : res.json();
+  }
+
+  // toast shows a short message in the page's #toast (or the element id).
+  function toast(msg, id = 'toast') {
+    const t = $(id);
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(t._h);
+    t._h = setTimeout(() => { t.hidden = true; }, 4000);
+  }
+
+  // showErr shows err in the element id; without err it hides the element.
+  function showErr(id, err) {
+    $(id).textContent = err ? err.message : '';
+    $(id).hidden = !err;
+  }
 
   const GEAR = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>`;
   const SUN = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>`;
@@ -72,6 +123,7 @@
     if (cfg.health) {
       fetch(cfg.health).then((r) => r.json()).then((h) => {
         ver.textContent = 'v' + h.version + (h.mode === 'demo' ? ' · demo data' : '');
+        if (h.setup_done === false) return; // appliance before its setup: no launcher, no login
         if (h.home) {
           const apps = head.querySelector('#btn-apps');
           apps.href = h.home;
@@ -186,5 +238,5 @@
     show();
   }
 
-  window.Kit = { header, esc, themeIcon, settings };
+  window.Kit = { header, settings, themeIcon, $, esc, num, bytes, ago, api, toast, showErr };
 })();

@@ -1,4 +1,4 @@
-// Diagram builder (demo). One tab per communication diagram. Start with one
+// Diagram builder. One tab per communication diagram. Start with one
 // object; its neighbours sit on rings around the diagram (internal, then
 // internet). Double-click a neighbour to pull it in with all its ports, or
 // click a connection and pick the ports that matter. Diagrams and custom
@@ -7,9 +7,8 @@
 (() => {
   'use strict';
 
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const { $, esc, bytes, api } = Kit;
+  const toast = (msg) => Kit.toast(msg, 'dg-toast');
   const lc = (s) => String(s ?? '').toLowerCase();
   const AUTO_GROUP = 0.8; // share of a network's devices that makes it one box
 
@@ -28,20 +27,6 @@
   const saved = new Map();
   let saveTimer = null;
 
-  async function api(method, url, body, keepalive) {
-    const res = await fetch(url, {
-      method, keepalive,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (!res.ok) {
-      let msg = res.statusText;
-      try { msg = (await res.json()).error || msg; } catch (_) {}
-      throw new Error(msg);
-    }
-    return res.status === 204 ? null : res.json();
-  }
-
   function flush(keepalive) {
     clearTimeout(saveTimer); saveTimer = null;
     const ids = new Set();
@@ -50,13 +35,13 @@
       const json = JSON.stringify(t);
       if (saved.get(t.id) === json) continue;
       saved.set(t.id, json);
-      api('PUT', 'api/diagrams/' + encodeURIComponent(t.id), { name: t.name, data: t }, keepalive)
+      api('PUT', 'api/diagrams/' + encodeURIComponent(t.id), { name: t.name, data: t }, { keepalive })
         .catch((err) => { saved.delete(t.id); toast('Saving failed: ' + err.message); });
     }
     for (const id of [...saved.keys()]) {
       if (ids.has(id)) continue;
       saved.delete(id);
-      api('DELETE', 'api/diagrams/' + encodeURIComponent(id), undefined, keepalive)
+      api('DELETE', 'api/diagrams/' + encodeURIComponent(id), undefined, { keepalive })
         .catch((err) => toast('Deleting failed: ' + err.message));
     }
   }
@@ -127,9 +112,7 @@
     const expr = filterExpr();
     if (expr) q.set('filter', expr);
     $('dg-filter-on').hidden = !(filt.port.trim() || expr);
-    const res = await fetch('api/flows?' + q);
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || res.statusText);
+    const body = await api('GET', 'api/flows?' + q);
     data.rows = body.rows;
     data.devices = new Map();
     data.groups = new Map();
@@ -175,13 +158,6 @@
   };
   const portSummary = (ports) => ports.map((p) => esc(p.label)).join(', ');
 
-  function fmtBytes(n) {
-    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
-    let i = 0;
-    while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-    return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + ' ' + u[i];
-  }
-
   /* ---------- custom objects ----------
      Global across tabs: { id, name, match: [...], ports: [...] }. A device
      that matches (on a matching port, if ports are given) is drawn as the
@@ -191,7 +167,7 @@
   let objTimer = null;
   function flushObjects(keepalive) {
     clearTimeout(objTimer); objTimer = null;
-    api('PUT', 'api/objects', objects, keepalive).catch((err) => toast('Saving objects failed: ' + err.message));
+    api('PUT', 'api/objects', objects, { keepalive }).catch((err) => toast('Saving objects failed: ' + err.message));
   }
   const saveObjects = () => { clearTimeout(objTimer); objTimer = setTimeout(flushObjects, 300); };
 
@@ -957,7 +933,7 @@
       const checked = link.inside ? p.included : !p.elsewhere.size;
       const warn = p.elsewhere.size ? `<span class="warn" title="already documented there">⚠ in ${esc([...p.elsewhere].join(', '))}</span>` : '';
       return `<label><input type="checkbox" data-pid="${esc(p.id)}" ${checked ? 'checked' : ''}>
-        <span>${esc(p.label)} <span class="muted">${fmtBytes(p.bytes)}</span> ${warn}</span></label>`;
+        <span>${esc(p.label)} <span class="muted">${bytes(p.bytes)}</span> ${warn}</span></label>`;
     }).join('')}</div>`;
   }
 
@@ -1051,7 +1027,7 @@
     const rows = devs.slice(0, 40).map((x) => {
       const dev = data.devices.get(x.addr);
       return `<li>${esc(devLabel(x.addr))} <span class="muted">${esc(dev?.name ? x.addr : dev?.group || '')}
-        · ${esc([...x.ports].join(', '))} · ${fmtBytes(x.bytes)}</span>${dev?.internal ? ' <span class="warn">internal</span>' : ''}</li>`;
+        · ${esc([...x.ports].join(', '))} · ${bytes(x.bytes)}</span>${dev?.internal ? ' <span class="warn">internal</span>' : ''}</li>`;
     }).join('');
     return `<h3 class="obj-h">Matched here <span class="muted">${devs.length} devices</span></h3>${warn}
       <ul class="obj-devs">${rows || '<li class="muted">nothing in this diagram</li>'}${devs.length > 40 ? `<li class="muted">… ${devs.length - 40} more</li>` : ''}</ul>`;
@@ -1280,14 +1256,6 @@
     return file;
   }
 
-  let toastTimer = 0;
-  function toast(msg) {
-    $('dg-toast').textContent = msg;
-    $('dg-toast').hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { $('dg-toast').hidden = true; }, 2500);
-  }
-
   /* ---------- custom objects panel ---------- */
 
   const splitList = (v) => v.split(',').map((x) => x.trim()).filter(Boolean);
@@ -1514,7 +1482,7 @@
       if (tpl) tpl.set([]);
       applyFilter();
     });
-    fetch('api/services').then((r) => r.json()).then((list) => {
+    api('GET', 'api/services').then((list) => {
       $('services').innerHTML = list.map((x) => `<option value="${esc(x.name)}" label="${esc(x.name)} · ${x.port}">`).join('');
     }).catch(() => {});
     $('btn-mermaid').addEventListener('click', async () => {

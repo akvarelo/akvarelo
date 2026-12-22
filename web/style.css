@@ -43,13 +43,8 @@ body.graph-page { height: 100vh; overflow: hidden; display: flex; flex-direction
   color: var(--fg-muted);
 }
 
-
-
 .field-row { display: flex; gap: 8px; }
 .field-row.tight { margin-top: -6px; }
-
-
-
 
 button.toggle.on {
   border-color: var(--accent);
@@ -142,8 +137,6 @@ button.chip::after { content: ' ×'; color: var(--fg-muted); }
 }
 
 .panel h3 { margin: 0 0 6px; font-size: 14px; }
-
-.muted { color: var(--fg-muted); font-size: 12px; margin: 4px 0 0; }
 
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; font-size: 13px; }
 .kv dt { color: var(--fg-muted); }

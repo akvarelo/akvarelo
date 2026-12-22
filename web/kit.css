@@ -14,6 +14,7 @@
   --fg-muted: #93a1b2;
   --accent: #60a5fa;
   --accent-dim: #1d4ed8;
+  --ok: #34d399;
   --server: #34d399;
   --client: #9fb0c4;
   --external: #f0abfc;
@@ -42,6 +43,7 @@
   --fg-muted: #5b6878;
   --accent: #2563eb;
   --accent-dim: #2563eb;
+  --ok: #0f9d6e;
   --server: #0f9d6e;
   --client: #64748b;
   --external: #a21caf;
@@ -71,6 +73,7 @@
     --fg-muted: #5b6878;
     --accent: #2563eb;
     --accent-dim: #2563eb;
+    --ok: #0f9d6e;
     --server: #0f9d6e;
     --client: #64748b;
     --external: #a21caf;
@@ -79,15 +82,16 @@
     --danger: #b91c1c;
     --edge: #93a3b8;
     --edge-strong: #475569;
-  --path-core: #64748b;
-  --path-fw: #ea580c;
-  --path-internet: #2563eb;
+    --path-core: #64748b;
+    --path-fw: #ea580c;
+    --path-internet: #2563eb;
     --group-fill: #dbe7fb;
     --group-fill-open: #eef3fa;
     --row-alt: #f3f6fa;
   }
 }
 
+:root { --hover: color-mix(in srgb, var(--fg-muted) 10%, transparent); }
 
 * { box-sizing: border-box; }
 
@@ -223,7 +227,6 @@ body.inv > .inv-tabs { margin: 0 var(--page-pad); }
 .inv-form input { min-width: 150px; }
 .inv-err { color: var(--danger); }
 .inv select, .inv button { width: auto; flex: none; }
-.inv-form button.primary { padding: 5px 16px; }
 .inv-table input { width: 100%; box-sizing: border-box; min-width: 0; }
 .inv h2 select, .inv h2 button { font-size: 13px; font-weight: normal; }
 

@@ -1,6 +1,6 @@
 // Package flow holds Akvarelo's core types: the query, aggregated flow edges
-// and the Store interface. The demo store (milestone 1) and the later
-// ClickHouse store (milestone 2) implement the same interface.
+// and the Store interface, which the demo store and the ClickHouse store
+// implement on top of Reader.
 package flow
 
 import (
@@ -50,7 +50,7 @@ const (
 // address.
 type NodeKey struct {
 	Kind  NodeKind
-	Group string // Akvorado network name, /24 as a fallback
+	Group string // network name, /24 as a fallback
 	Addr  string // only set for KindDevice
 }
 
@@ -108,8 +108,8 @@ func (q *Query) Validate() error {
 	return nil
 }
 
-// Agg is an aggregated edge between two endpoints on one port. These are
-// exactly the rows ClickHouse returns from its GROUP BY.
+// Agg is an aggregated edge between two endpoints on one port. Reader
+// sums them up from the window's records.
 type Agg struct {
 	Src   NodeKey
 	Dst   NodeKey
@@ -131,14 +131,14 @@ type DeviceInfo struct {
 }
 
 // GroupInfo describes a group during the time window. Name, Role and Site
-// mirror the attributes Akvorado carries per network in its configuration.
+// are the attributes of the network list.
 type GroupInfo struct {
 	Name    string
 	Devices int
 	Auto    bool   // true when the name was derived from the /24
 	Private bool   // true when the group sits in RFC 1918 space
-	Role    string // Akvorado network role, e.g. "servers", "clients"
-	Site    string // Akvorado network site, e.g. "HQ"
+	Role    string // network role, e.g. "servers", "clients"
+	Site    string // network site, e.g. "HQ"
 }
 
 // PeerCount counts how many distinct peers a device served on one port.
@@ -152,8 +152,8 @@ type PeerCount struct {
 	Peers int
 }
 
-// Store is the data source behind Akvarelo. Milestone 1 implements it in
-// memory, milestone 2 against ClickHouse.
+// Store is the data source behind Akvarelo; see Reader for the shared part
+// of the implementations.
 type Store interface {
 	// Aggregate returns the graph's edges at the resolution the query asks
 	// for.
@@ -177,8 +177,8 @@ type Store interface {
 }
 
 // IsInternal reports whether an address is private (RFC 1918, ULA, loopback,
-// link-local) or local-only (multicast, broadcast, unspecified). The UI puts internal nodes in the inner rings and everything
-// else on the outside.
+// link-local) or local-only (multicast, broadcast, unspecified).
+// The UI puts internal nodes in the inner ring and everything else outside.
 func IsInternal(addr string) bool {
 	a, err := netip.ParseAddr(addr)
 	if err != nil {
@@ -211,18 +211,8 @@ func SpecialGroup(addr string) string {
 	return ""
 }
 
-// PrefixIsInternal checks the same for a prefix, such as an automatically
-// assigned /24 group name.
-func PrefixIsInternal(prefix string) bool {
-	p, err := netip.ParsePrefix(prefix)
-	if err != nil {
-		return false
-	}
-	return IsInternal(p.Addr().String())
-}
-
 // AutoGroup derives a replacement group name from an address: /24 for IPv4,
-// /64 for IPv6. Used when Akvorado knows no network name.
+// /64 for IPv6. Used when no network name is known.
 func AutoGroup(addr string) string {
 	a, err := netip.ParseAddr(addr)
 	if err != nil {
@@ -244,8 +234,7 @@ func AutoGroup(addr string) string {
 
 // Conversation is one device-level relation over the whole window: who
 // talked to whom on which server port, how much and when. It is the input to
-// the coverage view. In ClickHouse this is a GROUP BY SrcAddr, DstAddr,
-// DstPort, Proto with min/max(TimeReceived).
+// the list of undocumented networks.
 type Conversation struct {
 	SrcAddr   string
 	SrcName   string

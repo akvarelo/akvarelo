@@ -305,7 +305,7 @@ func TestClusterParameter(t *testing.T) {
 	}
 }
 
-// TestFlowsCarrySiteAndRole: the Akvorado network attributes reach the table.
+// TestFlowsCarrySiteAndRole: the network attributes reach the table.
 func TestFlowsCarrySiteAndRole(t *testing.T) {
 	_, body := get(t, testServer(), "/api/flows?window=15m&by=group&limit=200")
 	rows, _ := body["rows"].([]any)

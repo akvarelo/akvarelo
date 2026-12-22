@@ -104,8 +104,8 @@ func New(opts Options) *Server {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/graph", s.handleGraph)
 	s.mux.HandleFunc("GET /api/group/{name}", s.handleGroup)
-	// Additions to the spec: the service table for the filter dropdown and the
-	// aggregated flow table below the graph, including its CSV export.
+	// The service table for the filter dropdown and the aggregated flow table
+	// below the graph, with its CSV export.
 	s.mux.HandleFunc("GET /api/services", s.handleServices)
 	s.mux.HandleFunc("GET /api/flows", s.handleFlows)
 	s.mux.HandleFunc("GET /api/flows.csv", s.handleFlowsCSV)
@@ -537,11 +537,11 @@ func (s *Server) parseQuery(r *http.Request) (flow.Query, error) {
 	return q, err
 }
 
-// resolvePort accepts a port number or a service name from the
-// configuration.
 // windowStep rounds the end of open windows; see parseQuery.
 const windowStep = 30 * time.Second
 
+// resolvePort accepts a port number or a service name from the
+// configuration.
 func (s *Server) resolvePort(raw string) (uint16, error) {
 	if n, err := strconv.Atoi(raw); err == nil {
 		if n < 0 || n > 65535 {
@@ -568,4 +568,20 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 
 func writeError(w http.ResponseWriter, status int, err error) {
 	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+// readJSON decodes the request body into v. A failure is answered with 400
+// (413 when the body is too large) and reported as false.
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(v)
+	if err == nil {
+		return true
+	}
+	status := http.StatusBadRequest
+	var big *http.MaxBytesError
+	if errors.As(err, &big) {
+		status = http.StatusRequestEntityTooLarge
+	}
+	writeError(w, status, err)
+	return false
 }

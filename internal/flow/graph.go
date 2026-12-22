@@ -28,7 +28,7 @@ const (
 )
 
 // Cluster modes. Clusters are bubbles *inside* the internal ring, one per
-// Akvorado site and/or role - not further rings.
+// network site and/or role - not further rings.
 const (
 	ClusterNone     = "none"
 	ClusterSite     = "site"
@@ -77,7 +77,7 @@ type Node struct {
 	Ring string `json:"ring,omitempty"`
 	// ClusterKind is "site" or "role" on a cluster node, empty otherwise.
 	ClusterKind string `json:"clusterKind,omitempty"`
-	// NetRole and Site come from Akvorado's network attributes.
+	// NetRole and Site are the attributes of the node's network.
 	NetRole  string   `json:"netRole,omitempty"`
 	Site     string   `json:"site,omitempty"`
 	Devices  int      `json:"devices,omitempty"`

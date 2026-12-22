@@ -417,13 +417,13 @@ func TestFoldAS(t *testing.T) {
 	foldAS(recs)
 	var got []string
 	for _, r := range recs {
-		got = append(got, r.dstGroup())
+		got = append(got, r.flowRecord().Dst.Group)
 	}
 	want := []string{"Net1 (AS64501)", "Net2 (AS64502)", "Net3 (AS64503)", "Net4 (AS64504)", "Net5 (AS64505)", OtherAS, OtherAS, OtherAS}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("groups %v\nwant   %v", got, want)
 	}
-	if g := recs[0].srcGroup(); g == OtherAS {
+	if g := recs[0].flowRecord().Src.Group; g == OtherAS {
 		t.Errorf("internal client folded: %s", g)
 	}
 }
