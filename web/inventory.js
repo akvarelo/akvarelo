@@ -11,14 +11,22 @@
   let nets = [];
   let editable = false;
 
+  // What routes a network. The file may name a firewall ("fw01"): any value
+  // but "core" counts as one, and a name already there stays selectable.
+  const GATEWAYS = { '': 'not set', fw: 'Firewall', core: 'Router / switch, no firewall' };
+  const gatewayName = (g) => GATEWAYS[g] || `Firewall (${g})`;
+  const gatewaySelect = (g) => `<select data-k="gateway">${[...new Set([...Object.keys(GATEWAYS), g || ''])].map((v) =>
+    `<option value="${esc(v)}" ${v === (g || '') ? 'selected' : ''}>${esc(gatewayName(v))}</option>`).join('')}</select>`;
+
   function renderNetworks() {
-    const cols = ['prefix', 'name', 'role', 'site', 'gateway'];
-    const ph = { prefix: '192.0.2.0/24', name: 'Clients', role: 'clients', site: 'HQ', gateway: 'core' };
+    const cols = ['prefix', 'name', 'role', 'site'];
+    const ph = { prefix: '192.0.2.0/24', name: 'Clients', role: 'clients', site: 'HQ' };
     $('net-body').innerHTML = nets.length ? nets.map((n, i) => editable
       ? `<tr data-i="${i}">${cols.map((k) => `<td><input data-k="${k}" value="${esc(n[k])}" placeholder="${ph[k]}"></td>`).join('')}
+          <td>${gatewaySelect(n.gateway)}</td>
           <td class="acts"><button type="button" data-ndel="${i}">Remove</button></td></tr>`
       : `<tr><td><code>${esc(n.prefix)}</code></td><td>${esc(n.name)}</td><td>${esc(n.role)}</td>
-          <td>${esc(n.site)}</td><td>${n.gateway ? esc(n.gateway) : '<span class="muted">–</span>'}</td></tr>`).join('')
+          <td>${esc(n.site)}</td><td>${n.gateway ? esc(gatewayName(n.gateway)) : '<span class="muted">–</span>'}</td></tr>`).join('')
       : '<tr><td colspan="6" class="muted">No networks listed yet.</td></tr>';
     $('net-edit').hidden = !editable;
   }
@@ -26,7 +34,7 @@
     if (!editable) return nets;
     return [...$('net-body').querySelectorAll('tr[data-i]')].map((tr) => {
       const o = {};
-      for (const i of tr.querySelectorAll('input')) o[i.dataset.k] = i.value.trim();
+      for (const i of tr.querySelectorAll('[data-k]')) o[i.dataset.k] = i.value.trim();
       return o;
     });
   }

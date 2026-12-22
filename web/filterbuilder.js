@@ -11,6 +11,7 @@
 
   // field -> row keys it reads, and its kind. Without keys the flow table
   // does not carry the value: no suggestions, and it does not narrow others.
+  // kind 'enum' has a fixed list of values to pick from.
   const FIELDS = {
     Addr: { keys: ['srcAddr', 'dstAddr'], kind: 'addr', hint: 'either end' },
     SrcAddr: { keys: ['srcAddr'], kind: 'addr' },
@@ -30,7 +31,9 @@
     Port: { keys: ['port'], kind: 'num' },
     Proto: { keys: ['proto'], kind: 'str' },
     Service: { keys: ['service'], kind: 'str' },
-    Path: { keys: ['path'], kind: 'str', hint: 'core, fw, internet, local' },
+    Path: { keys: ['path'], kind: 'enum', hint: 'way through the network', values: [
+      ['fw', 'through the firewall'], ['core', 'routed without a firewall'],
+      ['internet', 'to or from the internet'], ['local', 'inside one network']] },
     Bytes: { keys: ['bytes'], kind: 'num', noSuggest: true },
     SrcAS: { keys: [], kind: 'num', noSuggest: true },
     DstAS: { keys: [], kind: 'num', noSuggest: true },
@@ -39,6 +42,7 @@
   const OPS = {
     addr: ['=', '!=', 'IN', 'NOT IN'],
     str: ['=', '!=', 'IN', 'NOT IN', 'LIKE'],
+    enum: ['=', '!='],
     num: ['=', '!=', 'IN', 'NOT IN', '>', '>=', '<', '<='],
   };
 
@@ -96,6 +100,15 @@
       }
     }
   }
+
+  // usable: Path only means something once a network has a gateway set.
+  const usable = (name) => name !== 'Path' || !rows || rows.some((r) => r.path);
+
+  // valueInput: a list for fixed values, else a text field with suggestions.
+  const valueInput = (c) => (FIELDS[c.field].kind === 'enum'
+    ? `<select data-k="pick">${FIELDS[c.field].values.map(([v, label]) =>
+      `<option value="${v}" ${v === c.value ? 'selected' : ''}>${label}</option>`).join('')}</select>`
+    : `<input data-k="value" value="${esc(c.value)}" placeholder="${c.op.includes('IN') ? 'a, b, c' : 'type to search'}" autocomplete="off"><div class="fb-sug" hidden></div>`);
 
   const complete = (c) => c.field && c.op && values(c).length;
 
@@ -169,10 +182,10 @@
           <span class="fb-x" data-k="close" title="Close">×</span></header>
         ${st.conds.map((c, i) => `
           <div class="fb-row" data-i="${i}">
-            <select data-k="field">${Object.entries(FIELDS).map(([n, f]) =>
+            <select data-k="field">${Object.entries(FIELDS).filter(([n]) => usable(n)).map(([n, f]) =>
               `<option value="${n}" ${n === c.field ? 'selected' : ''}>${n}${f.hint ? ' (' + f.hint + ')' : ''}</option>`).join('')}</select>
             <select data-k="op">${OPS[FIELDS[c.field].kind].map((o) => `<option ${o === c.op ? 'selected' : ''}>${o}</option>`).join('')}</select>
-            <span class="fb-val"><input data-k="value" value="${esc(c.value)}" placeholder="${c.op.includes('IN') ? 'a, b, c' : 'type to search'}" autocomplete="off"><div class="fb-sug" hidden></div></span>
+            <span class="fb-val">${valueInput(c)}</span>
             <span class="fb-x" data-k="del" title="Remove">×</span>
           </div>`).join('')}
         <button type="button" data-k="add">+ condition</button>
@@ -241,8 +254,11 @@
       if (k === 'field') {
         c.field = ev.target.value;
         if (!OPS[FIELDS[c.field].kind].includes(c.op)) c.op = '=';
-        c.value = '';
+        c.value = FIELDS[c.field].values?.[0][0] || '';
         draw(Number(row.dataset.i));
+      } else if (k === 'pick') {
+        c.value = ev.target.value;
+        preview();
       } else if (k === 'op') {
         c.op = ev.target.value;
         draw(Number(row.dataset.i));
@@ -296,6 +312,7 @@
     loadRows(opts.window ? opts.window() : '24h').then(() => {
       if (pop && pop.el === el) {
         el.querySelector('.fb-note').textContent = '';
+        if (!usable('Path')) el.querySelectorAll('option[value="Path"]:not(:checked)').forEach((o) => o.remove());
         const inp = el.querySelector('input:focus');
         if (inp) showSug(inp);
       }

@@ -137,7 +137,7 @@
         <li><i class="sw dev external"></i> Outside RFC 1918</li>
         <li><i class="sw bubble"></i> Site / role bubble</li>
         <li><i class="sw edge"></i> Edge width = bytes</li>
-        <li class="path-legend" hidden><i class="sw path core"></i> Core-routed, no firewall rules</li>
+        <li class="path-legend" hidden><i class="sw path core"></i> Routed without a firewall</li>
         <li class="path-legend" hidden><i class="sw path fw"></i> Through the firewall</li>
         <li class="path-legend" hidden><i class="sw path internet"></i> Internet</li>
       </ul>
@@ -273,8 +273,8 @@
           <button type="button" id="dg-btn-collapse">Collapse all</button>
           <button type="button" id="dg-btn-fit">Fit</button>
           <button type="button" id="btn-layout">Re-layout</button>
-          <button type="button" id="btn-mermaid" title="Copy what is shown as Mermaid text; with &quot;members only&quot; just the ports picked">Mermaid</button>
-          <button type="button" id="btn-excalidraw" title="Download what is shown as .excalidraw file; with &quot;members only&quot; just the ports picked">Excalidraw ↓</button>
+          <button type="button" id="btn-mermaid" title="Preview and copy as Mermaid text: the members and the ports picked, no neighbours">Mermaid</button>
+          <button type="button" id="btn-excalidraw" title="Download as .excalidraw file: the members and the ports picked, no neighbours">Excalidraw ↓</button>
           <button type="button" id="btn-export" title="Download this diagram with its objects, for import elsewhere">Export ↓</button>
         </div>
         <div id="dg-toast" class="toast" hidden></div>
@@ -291,7 +291,7 @@
         </section>
         <p class="muted dg-help">
           <b>Solid</b>: in the diagram. <b>Dashed</b>: neighbours. <b>Dotted</b>: between outside devices (all traffic).<br>
-          <span class="path-legend" hidden><i class="sw path fw"></i> through the firewall <i class="sw path core"></i> core-routed, no firewall rules
+          <span class="path-legend" hidden><i class="sw path fw"></i> through the firewall <i class="sw path core"></i> routed without a firewall
           <i class="sw path internet"></i> internet<br></span>
           Double-click a neighbour → add it with all ports; click an arrow to pick ports.
           Double-click a network or object in the diagram → open / close it. Right-click for actions. Internet objects stay on the outer ring.<br>
@@ -301,6 +301,13 @@
     </div>
   </main>
 </div>
+
+<dialog class="mm" id="mm">
+  <header><b id="mm-title"></b><button type="button" class="primary" id="mm-copy">Copy text</button><button type="button" id="mm-close">Close</button></header>
+  <p class="muted" id="mm-note">No ports picked yet, so there are no arrows. Click a connection and save its ports.</p>
+  <div class="mm-out" id="mm-out"></div>
+  <textarea id="mm-text" rows="8" readonly spellcheck="false"></textarea>
+</dialog>
 
 <div class="ctx" id="ctx-menu" hidden></div>
 

@@ -112,8 +112,10 @@ flowchart TB
 
 * **Groups** are the names from the network list. Without one, the /24 is used instead
   and the group is drawn dashed. Click a group to expand it into its devices.
-* **Paths**: the line colour shows how a flow travels: core switch, firewall
-  or internet, from the `gateway` of the network list.
+* **Paths** (optional): the line colour shows whether a flow passes the
+  firewall, is routed without one, or goes to the internet. It comes from the
+  `gateway` of the network list; without any, lines stay uncoloured and the
+  filter does not offer `Path`.
 * **Public addresses** are grouped by autonomous system (AS number and name
   from the flows, or from the `asn_prefixes` / `asns` dictionaries). The five
   largest AS of the window by bytes keep a node each; all others, and public
@@ -296,6 +298,7 @@ status line then shows `sampled 1:n`. ClickHouse aggregates in full.
 | [Cytoscape.js](https://github.com/cytoscape/cytoscape.js) | graph rendering and interaction | MIT |
 | [cytoscape-fcose](https://github.com/iVis-at-Bilkent/cytoscape.js-fcose) | compound-aware force layout | MIT |
 | [cose-base](https://github.com/iVis-at-Bilkent/cose-base), [layout-base](https://github.com/iVis-at-Bilkent/layout-base) | layout primitives behind fcose | MIT |
+| [Mermaid](https://github.com/mermaid-js/mermaid) | preview of the Mermaid export | MIT, bundled parts listed in the file |
 | [gopkg.in/yaml.v3](https://github.com/go-yaml/yaml) | configuration parsing | MIT and Apache-2.0 |
 | [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) | SQLite without cgo, for diagrams and templates | BSD-3-Clause |
 | [distroless](https://github.com/GoogleContainerTools/distroless) | container base image | Apache-2.0 |

@@ -20,10 +20,10 @@
     <main class="set-body">
     <section id="networks" class="set-section" data-group="Inventory" data-keywords="prefix role site gateway firewall core subnet">
       <h2>Networks</h2>
-      <p class="muted">Name, role and site group the graph, also for past flows. Gateway decides the path of a flow:
-        <code>core</code> = routed by the core switch, any other value names a firewall.</p>
+      <p class="muted">Name, role and site group the graph, also for past flows. Routed by is optional:
+        with it, the graph colours connections by whether they pass the firewall. Leave it out if every network ends on the firewall.</p>
       <table class="inv-table">
-        <thead><tr><th>Prefix</th><th>Name</th><th>Role</th><th>Site</th><th>Gateway</th><th></th></tr></thead>
+        <thead><tr><th>Prefix</th><th>Name</th><th>Role</th><th>Site</th><th>Routed by</th><th></th></tr></thead>
         <tbody id="net-body"></tbody>
       </table>
       <p id="net-edit" hidden><button type="button" id="net-add">Add network</button>

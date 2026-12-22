@@ -468,7 +468,7 @@
   }
 
   // pathOf: the way most of a connection's bytes take; '' when unknown.
-  const PATHS = { fw: 'through the firewall', core: 'core-routed, no firewall rules', internet: 'internet', local: 'inside one network' };
+  const PATHS = { fw: 'through the firewall', core: 'routed without a firewall', internet: 'internet', local: 'inside one network' };
   const pathOf = (e) => [...e.paths].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 
   // state of a set of ports: all, some or none included
@@ -1181,19 +1181,18 @@
     }
   }
 
-  // Exports write what the canvas shows. With "members only" they write the
-  // documented part: members and the ports picked for them.
-  const documentedOnly = () => $('f-scope').value === 'members';
+  // Exports hold what was put into the diagram: its members and the ports
+  // picked for them. Neighbours are only there to choose from.
   const pickedPorts = (e) => [...e.ports.values()].filter((p) => p.included);
-  const exportedEdges = () => [...view.edges.values()].filter((e) => !documentedOnly() || (e.inside && pickedPorts(e).length));
-  const exportLabel = (e) => (documentedOnly() ? pickedPorts(e).map((p) => p.label).join('\n') : edgeLabel(e));
+  const exportedEdges = () => [...view.edges.values()].filter((e) => e.inside && pickedPorts(e).length);
+  const exportLabel = (e) => pickedPorts(e).map((p) => p.label).join('\n');
 
   function mermaid() {
     const ids = new Map();
     const id = (k) => { if (!ids.has(k)) ids.set(k, 'n' + ids.size); return ids.get(k); };
     const q = (s) => String(s).replace(/"/g, '#quot;');
     const out = [`---\ntitle: ${q(tab().name)}\n---`, 'flowchart LR'];
-    const nodes = [...view.nodes.values()];
+    const nodes = [...view.nodes.values()].filter((x) => x.kind === 'member');
     const box = (n, pad) => out.push(`${pad}${id(n.id)}["${q(n.label)}"]`);
     for (const n of nodes) {
       const inner = nodes.filter((x) => x.parent === n.id);
@@ -1204,10 +1203,48 @@
       out.push('  end');
     }
     for (const e of exportedEdges()) {
-      const label = q(exportLabel(e).replace(/\n/g, '<br>'));
-      out.push(`  ${id(e.source)} ${e.inside ? '-->' : '-.->'}${label ? `|"${label}"|` : ''} ${id(e.target)}`);
+      out.push(`  ${id(e.source)} -->|"${q(exportLabel(e).replace(/\n/g, '<br>'))}"| ${id(e.target)}`);
     }
     return out.join('\n');
+  }
+
+  // loadMermaid fetches the renderer (2.7 MB) when a preview first needs it.
+  let mermaidLib = null;
+  function loadMermaid() {
+    mermaidLib ||= new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'vendor/mermaid.min.js';
+      s.onload = () => resolve(window.mermaid);
+      s.onerror = () => { mermaidLib = null; reject(new Error('renderer not loaded')); };
+      document.head.appendChild(s);
+    });
+    return mermaidLib;
+  }
+
+  // previewMermaid shows the diagram as Mermaid draws it, next to its text.
+  async function previewMermaid() {
+    if (!tab() || !view) return;
+    const text = mermaid();
+    $('mm-title').textContent = tab().name;
+    $('mm-text').value = text;
+    $('mm-note').hidden = exportedEdges().length > 0;
+    $('mm-out').textContent = 'Drawing …';
+    if (!$('mm').open) $('mm').showModal();
+    try {
+      const lib = await loadMermaid();
+      // strict: device names come from DNS and must not turn into HTML
+      lib.initialize({ startOnLoad: false, securityLevel: 'strict', theme: document.documentElement.dataset.theme === 'light' ||
+        (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: light)').matches) ? 'default' : 'dark' });
+      const { svg } = await lib.render('mm-svg', text);
+      $('mm-out').innerHTML = svg;
+    } catch (err) {
+      $('mm-out').textContent = 'No preview: ' + err.message;
+    }
+  }
+
+  async function copyMermaid() {
+    try { await navigator.clipboard.writeText($('mm-text').value); $('mm').close(); toast('Mermaid copied to the clipboard'); }
+    catch (_) { $('mm-text').select(); } // no clipboard access: ready for Ctrl+C
   }
 
   // exportExcalidraw writes an .excalidraw file, at the positions on screen.
@@ -1230,17 +1267,16 @@
       verticalAlign: 'middle', containerId: null, lineHeight: 1.25, autoResize: true, ...extra,
     });
     const box = new Map(); // cy node id -> excalidraw element
-    const nodes = cy.nodes().filter((x) => !x.hasClass('ring'));
+    const nodes = cy.nodes().filter((x) => x.data('kind') === 'member');
     // parents first, so children sit on top
     for (const x of nodes.sort((a, b) => (a.isParent() ? 0 : 1) - (b.isParent() ? 0 : 1))) {
       const bb = x.boundingBox({ includeLabels: false });
       const ext = x.hasClass('ext') || x.data('internal') === false;
-      const outside = x.data('kind') !== 'member';
       const r = base('rectangle', bb.x1, bb.y1, bb.w, bb.h, {
         roundness: { type: 3 },
-        backgroundColor: x.isParent() ? 'transparent' : outside ? '#f1f3f5' : ext ? '#fcc2d7' : '#a5d8ff',
-        strokeStyle: x.isParent() || outside ? 'dashed' : 'solid',
-        strokeColor: ext ? '#c2255c' : outside ? '#868e96' : '#1971c2',
+        backgroundColor: x.isParent() ? 'transparent' : ext ? '#fcc2d7' : '#a5d8ff',
+        strokeStyle: x.isParent() ? 'dashed' : 'solid',
+        strokeColor: ext ? '#c2255c' : '#1971c2',
       });
       els.push(r);
       box.set(x.id(), r);
@@ -1262,14 +1298,13 @@
       const a = base('arrow', sx, sy, dx - sx, dy - sy, {
         points: [[0, 0], [dx - sx, dy - sy]], lastCommittedPoint: null,
         startArrowhead: null, endArrowhead: 'arrow', roundness: { type: 2 },
-        strokeColor: pathColor[pathOf(e)] || '#495057', strokeWidth: 1.5, strokeStyle: e.inside ? 'solid' : 'dashed',
+        strokeColor: pathColor[pathOf(e)] || '#495057', strokeWidth: 1.5,
         startBinding: { elementId: s.id, focus: 0, gap: 4 }, endBinding: { elementId: d.id, focus: 0, gap: 4 },
       });
       s.boundElements.push({ type: 'arrow', id: a.id });
       d.boundElements.push({ type: 'arrow', id: a.id });
       els.push(a);
       const label = exportLabel(e);
-      if (!label) continue;
       const tx = text(label, (sx + dx) / 2 - 60, (sy + dy) / 2 - 10, 120, 14 * label.split('\n').length, { fontSize: 11, containerId: a.id });
       a.boundElements.push({ type: 'text', id: tx.id });
       els.push(tx);
@@ -1513,11 +1548,9 @@
     api('GET', 'api/services').then((list) => {
       $('services').innerHTML = list.map((x) => `<option value="${esc(x.name)}" label="${esc(x.name)} · ${x.port}">`).join('');
     }).catch(() => {});
-    $('btn-mermaid').addEventListener('click', async () => {
-      const text = mermaid();
-      try { await navigator.clipboard.writeText(text); toast('Mermaid copied to the clipboard'); }
-      catch (_) { prompt('Mermaid', text); }
-    });
+    $('btn-mermaid').addEventListener('click', previewMermaid);
+    $('mm-copy').addEventListener('click', copyMermaid);
+    $('mm-close').addEventListener('click', () => $('mm').close());
     $('sel').addEventListener('click', onSideClick);
     $('ignored').addEventListener('click', onSideClick);
     bindObjects();

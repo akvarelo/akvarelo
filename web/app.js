@@ -955,7 +955,7 @@
 
   const PATH_NAMES = {
     local: 'local (same subnet)',
-    core: 'core-routed, no firewall rules',
+    core: 'routed without a firewall',
     fw: 'through the firewall',
     internet: 'internet',
   };
