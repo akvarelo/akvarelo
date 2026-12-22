@@ -299,8 +299,8 @@
       },
       // The way the traffic takes, when Akvarelo knows where networks
       // terminate (gateway in the network list).
-      { selector: 'edge[path = "core"]', style: { 'line-color': cssVar('--path-core'), 'target-arrow-color': cssVar('--path-core'), 'line-style': 'dashed' } },
-      { selector: 'edge[path = "fw"]', style: { 'line-color': cssVar('--path-fw'), 'target-arrow-color': cssVar('--path-fw') } },
+      { selector: 'edge[path = "routed"]', style: { 'line-color': cssVar('--path-routed'), 'target-arrow-color': cssVar('--path-routed'), 'line-style': 'dashed' } },
+      { selector: 'edge[path = "firewall"]', style: { 'line-color': cssVar('--path-firewall'), 'target-arrow-color': cssVar('--path-firewall') } },
       { selector: 'edge[path = "internet"]', style: { 'line-color': cssVar('--path-internet'), 'target-arrow-color': cssVar('--path-internet') } },
       { selector: 'edge[path = "local"]', style: { 'line-style': 'dotted', 'opacity': 0.6 } },
       { selector: 'edge[?showLabel]', style: { 'label': 'data(label)' } },
@@ -955,8 +955,8 @@
 
   const PATH_NAMES = {
     local: 'local (same subnet)',
-    core: 'routed without a firewall',
-    fw: 'through the firewall',
+    routed: 'routed without a firewall',
+    firewall: 'through the firewall',
     internet: 'internet',
   };
 

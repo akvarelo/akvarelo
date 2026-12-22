@@ -29,7 +29,7 @@ type FlowRow struct {
 	Port     uint16 `json:"port"`
 	Service  string `json:"service"`
 	Proto    string `json:"proto"`
-	Path     string `json:"path,omitempty"` // local, core, fw, internet
+	Path     string `json:"path,omitempty"` // see package netpath
 	Bytes    uint64 `json:"bytes"`
 	Packets  uint64 `json:"packets"`
 	Flows    uint64 `json:"flows"`

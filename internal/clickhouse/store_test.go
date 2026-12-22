@@ -261,7 +261,8 @@ func TestPathsAndExporter(t *testing.T) {
 	}
 
 	for expr, want := range map[string]int{
-		`Path = "fw"`:                     2,
+		`Path = "firewall"`:               2,
+		`Path = "fw"`:                     2, // former name
 		`DstGw = "fw" AND SrcGw = "core"`: 2,
 		`gw = "ext"`:                      1,
 		`Exporter = "fw01"`:               1,

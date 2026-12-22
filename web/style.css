@@ -185,8 +185,8 @@ button.chip::after { content: ' ×'; color: var(--fg-muted); }
 .sw.dev.external { background: var(--external); }
 .sw.bubble { background: none; border: 1.5px dashed var(--border-strong); border-radius: 7px; }
 .sw.path { height: 4px; border-radius: 2px; background: none; border-top: 3px solid; }
-.sw.path.core { border-color: var(--path-core); border-top-style: dashed; }
-.sw.path.fw { border-color: var(--path-fw); }
+.sw.path.routed { border-color: var(--path-routed); border-top-style: dashed; }
+.sw.path.firewall { border-color: var(--path-firewall); }
 .sw.path.internet { border-color: var(--path-internet); }
 .sw.edge { height: 5px; border-radius: 2px; background: linear-gradient(90deg, var(--edge), var(--edge-strong)); }
 

@@ -69,7 +69,7 @@ var fields = []Field{
 	// Exporter is the device that reported the flow (column ExporterName).
 	// Pick one when two exporters see the same traffic, or it counts twice.
 	{"Exporter", KindString, "ExporterName"},
-	// Path: local, core, fw or internet; SrcGw/DstGw: fw, core or ext.
+	// Path: local, routed, firewall or internet; SrcGw/DstGw: fw, core or ext.
 	{"SrcAS", KindNumber, "SrcAS"},
 	{"DstAS", KindNumber, "DstAS"},
 	{"Path", KindString, ""},
@@ -123,6 +123,9 @@ var aliases = map[string]alias{
 	"frame.len":   {field: "Bytes"},
 	"ip.proto":    {field: "Proto"},
 }
+
+// oldPaths maps former values of Path, for saved filters and links.
+var oldPaths = map[string]string{"fw": "firewall", "core": "routed"}
 
 // unsupported names a field Wireshark has and Akvarelo does not, so the error
 // says why instead of "unknown field".
@@ -353,7 +356,8 @@ func (c compare) Match(r Row) bool {
 			if addr, err := netip.ParseAddr(got); err == nil && v.prefix.Contains(addr) {
 				return true
 			}
-		case strings.EqualFold(got, v.str):
+		case strings.EqualFold(got, v.str),
+			c.field.Name == "Path" && got != "" && got == oldPaths[strings.ToLower(v.str)]:
 			return true
 		}
 	}

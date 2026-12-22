@@ -32,6 +32,10 @@
 .dg-tab .x { color: var(--fg-muted); font-size: 12px; }
 .dg-tab .x:hover { color: var(--danger); }
 .dg-add { flex: 0 0 auto; padding: 3px 11px; }
+.dg-files { display: flex; gap: 4px; margin-left: auto; position: sticky; right: 0; background: var(--bg-panel); }
+.dg-files .icon-btn { width: 30px; height: 30px; border-color: transparent; background: none; color: var(--fg-muted); }
+.dg-files .icon-btn:hover { border-color: var(--border-strong); background: var(--bg-raised); color: var(--fg); }
+.dg-files svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 /* the diagram view covers canvas and flow table; the graph keeps its size */
 .dgv {

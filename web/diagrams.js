@@ -468,7 +468,7 @@
   }
 
   // pathOf: the way most of a connection's bytes take; '' when unknown.
-  const PATHS = { fw: 'through the firewall', core: 'routed without a firewall', internet: 'internet', local: 'inside one network' };
+  const PATHS = { firewall: 'through the firewall', routed: 'routed without a firewall', internet: 'internet', local: 'inside one network' };
   const pathOf = (e) => [...e.paths].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 
   // state of a set of ports: all, some or none included
@@ -534,7 +534,7 @@
       } },
       // Colour = the way the traffic takes, as in the overview; connections
       // with ports still to pick keep the warning colour.
-      ...['fw', 'core', 'internet'].map((p) => ({
+      ...['firewall', 'routed', 'internet'].map((p) => ({
         selector: `edge.full[path = "${p}"], edge.out[path = "${p}"]`,
         style: { 'line-color': css(`--path-${p}`), 'target-arrow-color': css(`--path-${p}`) },
       })),
@@ -1289,7 +1289,7 @@
         els.push(tx);
       }
     }
-    const pathColor = { fw: '#e8590c', core: '#868e96', internet: '#1971c2' };
+    const pathColor = { firewall: '#e8590c', routed: '#868e96', internet: '#1971c2' };
     for (const e of exportedEdges()) {
       const s = box.get(e.source); const d = box.get(e.target);
       if (!s || !d) continue;

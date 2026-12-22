@@ -115,7 +115,7 @@ type Agg struct {
 	Dst   NodeKey
 	Port  uint16
 	Proto string
-	// Path is the way the traffic takes (local, core, fw, internet), empty
+	// Path is the way the traffic takes (local, routed, firewall, internet), empty
 	// when the store does not know where networks terminate.
 	Path    string
 	Bytes   uint64

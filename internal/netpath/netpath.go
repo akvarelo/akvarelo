@@ -24,10 +24,10 @@ const (
 	// Local: both ends in one subnet (switched, never routed), or link-local,
 	// multicast and broadcast traffic that no router forwards.
 	Local = "local"
-	// Core: routed by the core switch, no firewall rule applies.
-	Core = "core"
+	// Core: routed by a router or core switch, no firewall rule applies.
+	Core = "routed"
 	// Firewall: at least one end terminates on the firewall, so its rules apply.
-	Firewall = "fw"
+	Firewall = "firewall"
 	// Internet: one end outside the private address space.
 	Internet = "internet"
 )
@@ -39,7 +39,7 @@ type entry struct {
 
 // Classifier maps addresses to gateways. A nil Classifier knows nothing: it
 // returns empty strings, so a graph without the configuration stays uncoloured
-// instead of calling every internal flow "core".
+// instead of calling every internal flow "routed".
 type Classifier struct {
 	nets []entry // most specific first
 }

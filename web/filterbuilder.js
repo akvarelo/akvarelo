@@ -32,7 +32,7 @@
     Proto: { keys: ['proto'], kind: 'str' },
     Service: { keys: ['service'], kind: 'str' },
     Path: { keys: ['path'], kind: 'enum', hint: 'way through the network', values: [
-      ['fw', 'through the firewall'], ['core', 'routed without a firewall'],
+      ['firewall', 'through the firewall'], ['routed', 'routed without a firewall'],
       ['internet', 'to or from the internet'], ['local', 'inside one network']] },
     Bytes: { keys: ['bytes'], kind: 'num', noSuggest: true },
     SrcAS: { keys: [], kind: 'num', noSuggest: true },

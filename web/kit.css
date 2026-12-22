@@ -23,8 +23,8 @@
   --danger: #f87171;
   --edge: #6b7f99;
   --edge-strong: #9fb3cc;
-  --path-core: #94a3b8;
-  --path-fw: #fb923c;
+  --path-routed: #94a3b8;
+  --path-firewall: #fb923c;
   --path-internet: #60a5fa;
   --group-fill: #1b2a44;
   --group-fill-open: #121a26;
@@ -52,8 +52,8 @@
   --danger: #b91c1c;
   --edge: #93a3b8;
   --edge-strong: #475569;
-  --path-core: #64748b;
-  --path-fw: #ea580c;
+  --path-routed: #64748b;
+  --path-firewall: #ea580c;
   --path-internet: #2563eb;
   --group-fill: #dbe7fb;
   --group-fill-open: #eef3fa;
@@ -82,8 +82,8 @@
     --danger: #b91c1c;
     --edge: #93a3b8;
     --edge-strong: #475569;
-    --path-core: #64748b;
-    --path-fw: #ea580c;
+    --path-routed: #64748b;
+    --path-firewall: #ea580c;
     --path-internet: #2563eb;
     --group-fill: #dbe7fb;
     --group-fill-open: #eef3fa;

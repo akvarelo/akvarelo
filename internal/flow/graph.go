@@ -108,8 +108,8 @@ type Edge struct {
 	Packets  uint64        `json:"packets"`
 	Flows    uint64        `json:"flows"`
 	Services []EdgeService `json:"services"`
-	// Path is the way most of the edge's bytes take (local, core, fw,
-	// internet); Paths breaks the bytes down by path. Both stay empty when
+	// Path is the way most of the edge's bytes take (local, routed,
+	// firewall, internet); Paths breaks the bytes down by path. Both stay empty when
 	// the store does not know where networks terminate.
 	Path  string            `json:"path,omitempty"`
 	Paths map[string]uint64 `json:"paths,omitempty"`

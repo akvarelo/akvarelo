@@ -137,8 +137,8 @@
         <li><i class="sw dev external"></i> Outside RFC 1918</li>
         <li><i class="sw bubble"></i> Site / role bubble</li>
         <li><i class="sw edge"></i> Edge width = bytes</li>
-        <li class="path-legend" hidden><i class="sw path core"></i> Routed without a firewall</li>
-        <li class="path-legend" hidden><i class="sw path fw"></i> Through the firewall</li>
+        <li class="path-legend" hidden><i class="sw path routed"></i> Routed without a firewall</li>
+        <li class="path-legend" hidden><i class="sw path firewall"></i> Through the firewall</li>
         <li class="path-legend" hidden><i class="sw path internet"></i> Internet</li>
       </ul>
     </section>
@@ -203,8 +203,10 @@
       <span class="dg-tab" id="tab-overview" title="The whole network">Overview</span>
       <span class="dg-tabs" id="tabs"></span>
       <button type="button" class="dg-add" id="btn-new" title="New diagram">+</button>
-      <button type="button" class="dg-add" id="btn-import" title="Import a file with one or all diagrams">Import</button>
-      <button type="button" class="dg-add" id="btn-export-all" title="Download every diagram and object in one file, for import elsewhere">Export all ↓</button>
+      <span class="dg-files">
+        <button type="button" class="icon-btn" id="btn-export-all" title="Download all diagrams and objects in one file" aria-label="Download all diagrams"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg></button>
+        <button type="button" class="icon-btn" id="btn-import" title="Import a file with one or all diagrams" aria-label="Import diagrams"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M4 20h16"/></svg></button>
+      </span>
       <input type="file" id="import-file" accept=".json,application/json" hidden>
     </nav>
     <div class="canvas">
@@ -291,7 +293,7 @@
         </section>
         <p class="muted dg-help">
           <b>Solid</b>: in the diagram. <b>Dashed</b>: neighbours. <b>Dotted</b>: between outside devices (all traffic).<br>
-          <span class="path-legend" hidden><i class="sw path fw"></i> through the firewall <i class="sw path core"></i> routed without a firewall
+          <span class="path-legend" hidden><i class="sw path firewall"></i> through the firewall <i class="sw path routed"></i> routed without a firewall
           <i class="sw path internet"></i> internet<br></span>
           Double-click a neighbour → add it with all ports; click an arrow to pick ports.
           Double-click a network or object in the diagram → open / close it. Right-click for actions. Internet objects stay on the outer ring.<br>
