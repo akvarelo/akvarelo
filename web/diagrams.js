@@ -431,16 +431,17 @@
         m.get(addr).ports.add(plabel(r));
       }
       const included = inside && (t.ports[canon] || []).includes(pid(r));
-      if (!links.has(canon)) links.set(canon, { canon, source: s.canon, target: d.canon, inside, ports: new Map(), pairs: [] });
+      if (!links.has(canon)) links.set(canon, { canon, source: s.canon, target: d.canon, inside, ports: new Map(), paths: new Map(), pairs: [] });
       const l = links.get(canon);
       portEntry(l.ports, r, i, included);
       if (l.pairs.length < 6) l.pairs.push(`${devLabel(r.srcAddr)} → ${devLabel(r.dstAddr)} ${plabel(r)}`);
 
       const id = s.id + '>' + d.id;
-      if (!edges.has(id)) edges.set(id, { id: 'e:' + id, source: s.id, target: d.id, canon, inside, other, ports: new Map(), bytes: 0 });
+      if (!edges.has(id)) edges.set(id, { id: 'e:' + id, source: s.id, target: d.id, canon, inside, other, ports: new Map(), paths: new Map(), bytes: 0 });
       const e = edges.get(id);
       portEntry(e.ports, r, i, included);
       e.bytes += r.bytes;
+      if (r.path) for (const x of [l, e]) x.paths.set(r.path, (x.paths.get(r.path) || 0) + r.bytes);
     });
 
     // Neighbours left without a connection (all ignored) go away.
@@ -465,6 +466,10 @@
     }
     return { nodes, edges, links, objDevices };
   }
+
+  // pathOf: the way most of a connection's bytes take; '' when unknown.
+  const PATHS = { fw: 'through the firewall', core: 'core-routed, no firewall rules', internet: 'internet', local: 'inside one network' };
+  const pathOf = (e) => [...e.paths].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
 
   // state of a set of ports: all, some or none included
   function portState(ports) {
@@ -525,8 +530,14 @@
         'line-style': 'dotted', 'line-color': css('--warn'), 'target-arrow-color': css('--warn'), opacity: 0.7,
       } },
       { selector: 'edge.out', style: {
-        'line-style': 'dashed', 'line-color': css('--edge'), 'target-arrow-color': css('--edge'), opacity: 0.55, label: '',
+        'line-style': 'dashed', 'line-color': css('--edge'), 'target-arrow-color': css('--edge'), opacity: 0.7, label: '',
       } },
+      // Colour = the way the traffic takes, as in the overview; connections
+      // with ports still to pick keep the warning colour.
+      ...['fw', 'core', 'internet'].map((p) => ({
+        selector: `edge.full[path = "${p}"], edge.out[path = "${p}"]`,
+        style: { 'line-color': css(`--path-${p}`), 'target-arrow-color': css(`--path-${p}`) },
+      })),
       { selector: 'edge.other', style: { 'line-style': 'dotted', opacity: 0.4 } },
       { selector: 'edge.out.hover, edge.out:selected', style: { label: 'data(label)', opacity: 1 } },
       { selector: ':selected', style: { 'overlay-color': css('--accent'), 'overlay-opacity': 0.18, 'overlay-padding': 5 } },
@@ -580,6 +591,7 @@
     if (relayout) { t.pos = {}; t.ring = null; }
     view = build(t, $('f-scope').value);
     cy.elements().remove();
+    document.querySelector('.dg-help .path-legend').hidden = ![...view.edges.values()].some((e) => e.paths.size);
     const nodes = [...view.nodes.values()].sort((a, b) => (a.parent ? 1 : 0) - (b.parent ? 1 : 0));
     cy.add(nodes.map((n) => ({
       data: n,
@@ -588,7 +600,7 @@
     })));
     cy.add([...view.edges.values()].map((e) => ({
       data: {
-        id: e.id, source: e.source, target: e.target, label: edgeLabel(e),
+        id: e.id, source: e.source, target: e.target, label: edgeLabel(e), path: pathOf(e),
         width: Math.max(1.2, Math.min(6, Math.log10(e.bytes + 1) - 4)),
       },
       classes: e.inside ? 'inside ' + portState(e.ports) : e.other ? 'out other' : 'out',
@@ -985,6 +997,7 @@
       const note = { full: 'All ports included.', partial: 'Some ports are not included.', none: 'No port included yet.', out: 'Pick the ports that belong in this diagram.' }[st];
       sel.innerHTML = `<h3>${link.inside ? 'Connection' : 'Neighbour connection'}</h3>
         <h4>${esc(nodeLabel(link.source))} → ${esc(nodeLabel(link.target))}</h4>
+        ${pathOf(link) ? `<p class="muted">${[...link.paths].sort((a, b) => b[1] - a[1]).map(([p, b]) => `<i class="sw path ${esc(p)}"></i> ${esc(PATHS[p] || p)}, ${bytes(b)}`).join('<br>')}</p>` : ''}
         <p class="muted st-${st}">${note}</p>
         ${portForm(link)}
         <div class="acts">
@@ -1168,22 +1181,36 @@
     }
   }
 
+  // Exports write what the canvas shows. With "members only" they write the
+  // documented part: members and the ports picked for them.
+  const documentedOnly = () => $('f-scope').value === 'members';
+  const pickedPorts = (e) => [...e.ports.values()].filter((p) => p.included);
+  const exportedEdges = () => [...view.edges.values()].filter((e) => !documentedOnly() || (e.inside && pickedPorts(e).length));
+  const exportLabel = (e) => (documentedOnly() ? pickedPorts(e).map((p) => p.label).join('\n') : edgeLabel(e));
+
   function mermaid() {
-    const t = tab();
     const ids = new Map();
     const id = (k) => { if (!ids.has(k)) ids.set(k, 'n' + ids.size); return ids.get(k); };
     const q = (s) => String(s).replace(/"/g, '#quot;');
-    const out = [`---\ntitle: ${q(t.name)}\n---`, 'flowchart LR'];
-    for (const k of t.members) out.push(`  ${id(k)}["${q(nodeLabel(k))}"]`);
-    for (const l of view.links.values()) {
-      const inc = [...l.ports.values()].filter((p) => p.included);
-      if (l.inside && inc.length) out.push(`  ${id(l.source)} -->|"${q(inc.map((p) => p.label).join('<br>'))}"| ${id(l.target)}`);
+    const out = [`---\ntitle: ${q(tab().name)}\n---`, 'flowchart LR'];
+    const nodes = [...view.nodes.values()];
+    const box = (n, pad) => out.push(`${pad}${id(n.id)}["${q(n.label)}"]`);
+    for (const n of nodes) {
+      const inner = nodes.filter((x) => x.parent === n.id);
+      if (n.parent) continue;
+      if (!inner.length) { box(n, '  '); continue; }
+      out.push(`  subgraph ${id(n.id)}["${q(n.label)}"]`);
+      for (const x of inner) box(x, '    ');
+      out.push('  end');
+    }
+    for (const e of exportedEdges()) {
+      const label = q(exportLabel(e).replace(/\n/g, '<br>'));
+      out.push(`  ${id(e.source)} ${e.inside ? '-->' : '-.->'}${label ? `|"${label}"|` : ''} ${id(e.target)}`);
     }
     return out.join('\n');
   }
 
-  // exportExcalidraw writes the documented part of the diagram (members and
-  // the included ports) as an .excalidraw file, at the positions on screen.
+  // exportExcalidraw writes an .excalidraw file, at the positions on screen.
   // Excalidraw fills in the element fields left out here when it loads it.
   function exportExcalidraw() {
     const t = tab();
@@ -1203,16 +1230,17 @@
       verticalAlign: 'middle', containerId: null, lineHeight: 1.25, autoResize: true, ...extra,
     });
     const box = new Map(); // cy node id -> excalidraw element
-    const nodes = cy.nodes().filter((x) => x.data('kind') === 'member');
+    const nodes = cy.nodes().filter((x) => !x.hasClass('ring'));
     // parents first, so children sit on top
     for (const x of nodes.sort((a, b) => (a.isParent() ? 0 : 1) - (b.isParent() ? 0 : 1))) {
       const bb = x.boundingBox({ includeLabels: false });
       const ext = x.hasClass('ext') || x.data('internal') === false;
+      const outside = x.data('kind') !== 'member';
       const r = base('rectangle', bb.x1, bb.y1, bb.w, bb.h, {
         roundness: { type: 3 },
-        backgroundColor: x.isParent() ? 'transparent' : ext ? '#fcc2d7' : '#a5d8ff',
-        strokeStyle: x.isParent() ? 'dashed' : 'solid',
-        strokeColor: ext ? '#c2255c' : '#1971c2',
+        backgroundColor: x.isParent() ? 'transparent' : outside ? '#f1f3f5' : ext ? '#fcc2d7' : '#a5d8ff',
+        strokeStyle: x.isParent() || outside ? 'dashed' : 'solid',
+        strokeColor: ext ? '#c2255c' : outside ? '#868e96' : '#1971c2',
       });
       els.push(r);
       box.set(x.id(), r);
@@ -1225,24 +1253,26 @@
         els.push(tx);
       }
     }
-    for (const e of view.edges.values()) {
-      const inc = [...e.ports.values()].filter((p) => p.included);
+    const pathColor = { fw: '#e8590c', core: '#868e96', internet: '#1971c2' };
+    for (const e of exportedEdges()) {
       const s = box.get(e.source); const d = box.get(e.target);
-      if (!e.inside || !inc.length || !s || !d) continue;
+      if (!s || !d) continue;
       const sx = s.x + s.width / 2; const sy = s.y + s.height / 2;
       const dx = d.x + d.width / 2; const dy = d.y + d.height / 2;
       const a = base('arrow', sx, sy, dx - sx, dy - sy, {
         points: [[0, 0], [dx - sx, dy - sy]], lastCommittedPoint: null,
         startArrowhead: null, endArrowhead: 'arrow', roundness: { type: 2 },
-        strokeColor: inc.length < e.ports.size ? '#e8590c' : '#495057', strokeWidth: 1.5,
+        strokeColor: pathColor[pathOf(e)] || '#495057', strokeWidth: 1.5, strokeStyle: e.inside ? 'solid' : 'dashed',
         startBinding: { elementId: s.id, focus: 0, gap: 4 }, endBinding: { elementId: d.id, focus: 0, gap: 4 },
       });
-      const label = inc.map((p) => p.label).join('\n');
-      const tx = text(label, (sx + dx) / 2 - 60, (sy + dy) / 2 - 10, 120, 18 * inc.length, { fontSize: 11, containerId: a.id });
-      a.boundElements.push({ type: 'text', id: tx.id });
       s.boundElements.push({ type: 'arrow', id: a.id });
       d.boundElements.push({ type: 'arrow', id: a.id });
-      els.push(a, tx);
+      els.push(a);
+      const label = exportLabel(e);
+      if (!label) continue;
+      const tx = text(label, (sx + dx) / 2 - 60, (sy + dy) / 2 - 10, 120, 14 * label.split('\n').length, { fontSize: 11, containerId: a.id });
+      a.boundElements.push({ type: 'text', id: tx.id });
+      els.push(tx);
     }
     const file = { type: 'excalidraw', version: 2, source: 'akvarelo', elements: els,
       appState: { viewBackgroundColor: '#ffffff', gridSize: null }, files: {} };
@@ -1392,12 +1422,10 @@
     });
     $('tab-overview').addEventListener('click', () => setView('overview'));
     $('btn-excalidraw').addEventListener('click', exportExcalidraw);
-    $('btn-export').addEventListener('click', () => {
-      const t = tab();
-      if (!t) return;
-      flush(); // the file comes from the server, so send pending changes first
-      setTimeout(() => { location.href = 'api/diagrams/' + encodeURIComponent(t.id) + '/export'; }, 200);
-    });
+    // The files come from the server, so send pending changes first.
+    const download = (url) => { flush(); setTimeout(() => { location.href = url; }, 300); };
+    $('btn-export').addEventListener('click', () => { if (tab()) download('api/diagrams/' + encodeURIComponent(tab().id) + '/export'); });
+    $('btn-export-all').addEventListener('click', () => download('api/diagrams/export'));
     $('btn-import').addEventListener('click', () => $('import-file').click());
     $('import-file').addEventListener('change', async (ev) => {
       const file = ev.target.files[0];
@@ -1407,13 +1435,13 @@
         const res = await api('POST', 'api/diagrams/import', JSON.parse(await file.text()));
         const [list, objs] = await Promise.all([api('GET', 'api/diagrams?full=1'), api('GET', 'api/objects')]);
         objects.splice(0, objects.length, ...objs);
-        const d = list.find((x) => x.id === res.id);
-        const t = norm(d.data);
-        saved.set(t.id, JSON.stringify(t));
-        store.tabs.push(t);
-        store.active = t.id;
+        const added = list.filter((x) => res.ids.includes(x.id)).map((x) => norm(x.data));
+        if (!added.length) { toast('The file holds no diagram.'); return; }
+        for (const t of added) saved.set(t.id, JSON.stringify(t));
+        store.tabs.push(...added);
+        store.active = added[0].id;
         save(); renderObjectList(null); setView('diagram');
-        toast(`Imported "${t.name}"` + (res.objects_added ? `, ${res.objects_added} object(s) added` : ''));
+        toast(`Imported ${added.length === 1 ? `"${added[0].name}"` : added.length + ' diagrams'}` + (res.objects_added ? `, ${res.objects_added} object(s) added` : ''));
       } catch (err) {
         toast('Import failed: ' + err.message);
       }
@@ -1497,6 +1525,7 @@
   }
 
   bind();
+  document.addEventListener('kit:theme', () => { if (cy) cy.style(style()); });
   window.dg = { cy: () => cy, store, render, view: () => view, exportExcalidraw, setView }; // for poking around in the console
   Promise.all([loadState(), tpl ? tpl.ready().catch(() => {}) : null]).then(() => {
     if (!tab()) store.active = store.tabs[0]?.id || null;

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/akvarelo/akvarelo/internal/filter"
 	"github.com/akvarelo/akvarelo/internal/state"
@@ -20,6 +21,9 @@ const maxBody = 8 << 20
 // exportFormat marks a diagram export file.
 const exportFormat = "akvarelo-diagram/1"
 
+// exportAllFormat marks a file with every diagram.
+const exportAllFormat = "akvarelo-diagrams/1"
+
 func (s *Server) routeState() {
 	if s.state == nil {
 		return
@@ -27,6 +31,7 @@ func (s *Server) routeState() {
 	s.mux.HandleFunc("GET /api/diagrams", s.handleDiagrams)
 	s.mux.HandleFunc("PUT /api/diagrams/{id}", s.handlePutDiagram)
 	s.mux.HandleFunc("DELETE /api/diagrams/{id}", s.handleDeleteDiagram)
+	s.mux.HandleFunc("GET /api/diagrams/export", s.handleExportDiagrams)
 	s.mux.HandleFunc("GET /api/diagrams/{id}/export", s.handleExportDiagram)
 	s.mux.HandleFunc("POST /api/diagrams/import", s.handleImportDiagram)
 	s.mux.HandleFunc("GET /api/objects", s.handleObjects)
@@ -83,6 +88,37 @@ type diagramExport struct {
 	Name    string            `json:"name"`
 	Data    json.RawMessage   `json:"data"`
 	Objects []json.RawMessage `json:"objects"`
+}
+
+// diagramsExport is the file all diagrams are exported to, with every
+// custom object.
+type diagramsExport struct {
+	Format   string            `json:"format"`
+	Diagrams []diagramFile     `json:"diagrams"`
+	Objects  []json.RawMessage `json:"objects"`
+}
+
+type diagramFile struct {
+	Name string          `json:"name"`
+	Data json.RawMessage `json:"data"`
+}
+
+func (s *Server) handleExportDiagrams(w http.ResponseWriter, r *http.Request) {
+	list, err := s.state.Diagrams(r.Context(), true)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	out := diagramsExport{Format: exportAllFormat, Diagrams: []diagramFile{}}
+	for _, d := range list {
+		out.Diagrams = append(out.Diagrams, diagramFile{Name: d.Name, Data: d.Data})
+	}
+	if out.Objects, err = s.objects(r); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"diagrams-%s.akvarelo.json\"", time.Now().Format("2006-01-02")))
+	writeJSON(w, http.StatusOK, out)
 }
 
 // objectID reads the id of a custom object document.
@@ -158,16 +194,38 @@ func fileName(s string) string {
 	return b.String()
 }
 
-// handleImportDiagram adds an exported diagram under a new id. Objects it
-// brings along are added when no object with the same id exists yet.
+// handleImportDiagram adds the diagrams of an export (one or all) under new
+// ids. Objects they bring along are added when no object with the same id exists yet.
 func (s *Server) handleImportDiagram(w http.ResponseWriter, r *http.Request) {
-	var in diagramExport
+	var in struct {
+		diagramsExport
+		diagramFile // the one diagram of exportFormat
+	}
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Format != exportFormat {
+	switch in.Format {
+	case exportFormat:
+		in.Diagrams = []diagramFile{in.diagramFile}
+	case exportAllFormat:
+	default:
 		writeError(w, http.StatusBadRequest, fmt.Errorf("not a diagram export (format %q)", in.Format))
 		return
+	}
+	// The id inside the document must match the new one. Check them all
+	// before anything is stored.
+	list := make([]state.Diagram, 0, len(in.Diagrams))
+	for _, f := range in.Diagrams {
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal(f.Data, &data); err != nil || data == nil {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("diagram %q: data is not an object", f.Name))
+			return
+		}
+		d := state.Diagram{ID: newID(), Name: f.Name}
+		data["id"], _ = json.Marshal(d.ID)
+		data["name"], _ = json.Marshal(d.Name)
+		d.Data, _ = json.Marshal(data)
+		list = append(list, d)
 	}
 	all, err := s.objects(r)
 	if err != nil {
@@ -193,21 +251,15 @@ func (s *Server) handleImportDiagram(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The id inside the document must match the new one.
-	var data map[string]json.RawMessage
-	if err := json.Unmarshal(in.Data, &data); err != nil || data == nil {
-		writeError(w, http.StatusBadRequest, errors.New("diagram data is not an object"))
-		return
+	ids := []string{}
+	for _, d := range list {
+		if err := s.state.PutDiagram(r.Context(), d); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		ids = append(ids, d.ID)
 	}
-	d := state.Diagram{ID: newID(), Name: in.Name}
-	data["id"], _ = json.Marshal(d.ID)
-	data["name"], _ = json.Marshal(d.Name)
-	d.Data, _ = json.Marshal(data)
-	if err := s.state.PutDiagram(r.Context(), d); err != nil {
-		writeError(w, http.StatusBadRequest, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": d.ID, "objects_added": added})
+	writeJSON(w, http.StatusOK, map[string]any{"ids": ids, "objects_added": added})
 }
 
 func (s *Server) handleObjects(w http.ResponseWriter, r *http.Request) {

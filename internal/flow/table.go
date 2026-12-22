@@ -29,6 +29,7 @@ type FlowRow struct {
 	Port     uint16 `json:"port"`
 	Service  string `json:"service"`
 	Proto    string `json:"proto"`
+	Path     string `json:"path,omitempty"` // local, core, fw, internet
 	Bytes    uint64 `json:"bytes"`
 	Packets  uint64 `json:"packets"`
 	Flows    uint64 `json:"flows"`
@@ -114,6 +115,7 @@ func (b Builder) Table(ctx context.Context, store Store, q Query, mode string, l
 			Port:     a.Port,
 			Service:  b.ServiceName(a.Port, a.Proto),
 			Proto:    a.Proto,
+			Path:     a.Path,
 			Bytes:    a.Bytes,
 			Packets:  a.Packets,
 			Flows:    a.Flows,

@@ -8,8 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="diagrams.css">
   <script>
-    // theme before the first paint (app.js stores it as akvarelo:theme)
-    try { const t = JSON.parse(localStorage.getItem('akvarelo:theme')); if (t) document.documentElement.dataset.theme = t; } catch (_) {}
+    try { const t = JSON.parse(localStorage.getItem('kit:theme')); if (t) document.documentElement.dataset.theme = t; } catch (_) {}
   </script>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'><circle cx='128' cy='128' r='92' fill='none' stroke='%2394a3b8' stroke-opacity='.45' stroke-width='6' stroke-dasharray='10 11'/><g stroke='%237d8ea8' stroke-width='11' stroke-linecap='round'><path d='M96 150 L184 92'/><path d='M96 150 L178 176'/><path d='M96 150 L74 64'/></g><circle cx='96' cy='150' r='28' fill='%2360a5fa'/><circle cx='184' cy='92' r='20' fill='%2334d399'/><circle cx='178' cy='176' r='18' fill='%23fbbf24'/><circle cx='74' cy='64' r='15' fill='%23f0abfc'/></svg>">
 </head>
@@ -204,7 +203,8 @@
       <span class="dg-tab" id="tab-overview" title="The whole network">Overview</span>
       <span class="dg-tabs" id="tabs"></span>
       <button type="button" class="dg-add" id="btn-new" title="New diagram">+</button>
-      <button type="button" class="dg-add" id="btn-import" title="Import a diagram file">Import</button>
+      <button type="button" class="dg-add" id="btn-import" title="Import a file with one or all diagrams">Import</button>
+      <button type="button" class="dg-add" id="btn-export-all" title="Download every diagram and object in one file, for import elsewhere">Export all ↓</button>
       <input type="file" id="import-file" accept=".json,application/json" hidden>
     </nav>
     <div class="canvas">
@@ -273,8 +273,8 @@
           <button type="button" id="dg-btn-collapse">Collapse all</button>
           <button type="button" id="dg-btn-fit">Fit</button>
           <button type="button" id="btn-layout">Re-layout</button>
-          <button type="button" id="btn-mermaid">Mermaid</button>
-          <button type="button" id="btn-excalidraw" title="Download as .excalidraw file">Excalidraw ↓</button>
+          <button type="button" id="btn-mermaid" title="Copy what is shown as Mermaid text; with &quot;members only&quot; just the ports picked">Mermaid</button>
+          <button type="button" id="btn-excalidraw" title="Download what is shown as .excalidraw file; with &quot;members only&quot; just the ports picked">Excalidraw ↓</button>
           <button type="button" id="btn-export" title="Download this diagram with its objects, for import elsewhere">Export ↓</button>
         </div>
         <div id="dg-toast" class="toast" hidden></div>
@@ -291,6 +291,8 @@
         </section>
         <p class="muted dg-help">
           <b>Solid</b>: in the diagram. <b>Dashed</b>: neighbours. <b>Dotted</b>: between outside devices (all traffic).<br>
+          <span class="path-legend" hidden><i class="sw path fw"></i> through the firewall <i class="sw path core"></i> core-routed, no firewall rules
+          <i class="sw path internet"></i> internet<br></span>
           Double-click a neighbour → add it with all ports; click an arrow to pick ports.
           Double-click a network or object in the diagram → open / close it. Right-click for actions. Internet objects stay on the outer ring.<br>
           A network turns into one box when ≥ 80 % of its devices talk to the diagram.

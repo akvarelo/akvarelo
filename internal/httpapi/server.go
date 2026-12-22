@@ -328,7 +328,7 @@ func (s *Server) handleFlows(w http.ResponseWriter, r *http.Request) {
 var csvColumns = []string{
 	"srcAddr", "srcName", "srcGroup", "srcSite", "srcRole",
 	"dstAddr", "dstName", "dstGroup", "dstSite", "dstRole",
-	"port", "service", "proto", "bytes", "packets", "flows",
+	"port", "service", "proto", "path", "bytes", "packets", "flows",
 }
 
 func csvValue(row flow.FlowRow, col string) string {
@@ -359,6 +359,8 @@ func csvValue(row flow.FlowRow, col string) string {
 		return row.Service
 	case "proto":
 		return row.Proto
+	case "path":
+		return row.Path
 	case "bytes":
 		return strconv.FormatUint(row.Bytes, 10)
 	case "packets":

@@ -1,6 +1,5 @@
 // nav.js: Akvarelo's header (see kit.js). The gear opens the settings
-// (networks, devices, exporters); the graph page owns its theme switch
-// (Cytoscape restyles on a change).
+// (networks, devices, exporters).
 (() => {
   'use strict';
 
@@ -23,8 +22,6 @@
     logo: LOGO,
     pages: [['graph', './', 'Graph']],
     settings: 'inventory.html',
-    themeKey: 'akvarelo:theme',
-    ownTheme: page === 'graph',
     health: 'api/health',
   });
   // Version tag: in the graph area on the graph page (the flow table bar

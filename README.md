@@ -223,7 +223,7 @@ services:
 | `GET /api/devices` | device names (manual, PTR) and extra addresses |
 | `GET`, `PUT`, `DELETE /api/devices/{addr}` | one device entry |
 | `GET /api/diagrams`, `PUT`, `DELETE /api/diagrams/{id}` | communication diagrams |
-| `GET /api/diagrams/{id}/export`, `POST /api/diagrams/import` | one diagram as a file |
+| `GET /api/diagrams/{id}/export`, `GET /api/diagrams/export`, `POST /api/diagrams/import` | diagrams as files |
 | `GET`, `PUT /api/objects` | custom objects of the diagrams |
 | `GET /api/filter-templates`, `PUT`, `DELETE /api/filter-templates/{id}` | saved filters |
 | `GET`, `PUT /api/state` | whole state, for backup and restore |

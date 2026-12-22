@@ -30,6 +30,7 @@
     Port: { keys: ['port'], kind: 'num' },
     Proto: { keys: ['proto'], kind: 'str' },
     Service: { keys: ['service'], kind: 'str' },
+    Path: { keys: ['path'], kind: 'str', hint: 'core, fw, internet, local' },
     Bytes: { keys: ['bytes'], kind: 'num', noSuggest: true },
     SrcAS: { keys: [], kind: 'num', noSuggest: true },
     DstAS: { keys: [], kind: 'num', noSuggest: true },

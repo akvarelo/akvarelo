@@ -26,7 +26,6 @@
     // fling it to the far side of the circle.
     ringAngles: new Map(),
     auto: true,
-    theme: load('theme', null),
     ringMode: load('ringMode', 'scope'),
     labelMode: load('labelMode', 'smart'),
     clusterMode: load('clusterMode', 'site'),
@@ -72,7 +71,7 @@
     countdown: 'countdown', services: 'service-list', details: 'details',
     status: 'status', toast: 'toast', spinner: 'spinner', mode: 'mode-line',
     reset: 'btn-reset', collapseAll: 'btn-collapse-all', expandAll: 'btn-expand-all',
-    fit: 'btn-fit', relayout: 'btn-relayout', theme: 'btn-theme',
+    fit: 'btn-fit', relayout: 'btn-relayout',
     chips: 'expanded-chips', ctx: 'ctx-menu', tablePanel: 'table-panel',
     tableBtn: 'btn-table', tableCount: 'table-count', flowsHead: 'flows-head',
     tableResize: 'table-resize',
@@ -94,20 +93,12 @@
 
   /* ---------- Theme ---------- */
 
-  function effectiveTheme() {
-    if (state.theme) return state.theme;
-    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
-  }
-
-  function applyTheme() {
-    if (state.theme) document.documentElement.dataset.theme = state.theme;
-    else delete document.documentElement.dataset.theme;
-    Kit.themeIcon(el.theme, effectiveTheme() === 'light');
-    if (window.cyInstance) {
-      cyInstance.style(buildStyle());
-      drawRings();
-    }
-  }
+  // Cytoscape does not follow CSS variables: restyle when the theme changes.
+  document.addEventListener('kit:theme', () => {
+    if (!window.cyInstance) return;
+    cyInstance.style(buildStyle());
+    drawRings();
+  });
 
   function cssVar(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -307,7 +298,7 @@
         },
       },
       // The way the traffic takes, when Akvarelo knows where networks
-      // terminate (paths: in the config).
+      // terminate (gateway in the network list).
       { selector: 'edge[path = "core"]', style: { 'line-color': cssVar('--path-core'), 'target-arrow-color': cssVar('--path-core'), 'line-style': 'dashed' } },
       { selector: 'edge[path = "fw"]', style: { 'line-color': cssVar('--path-fw'), 'target-arrow-color': cssVar('--path-fw') } },
       { selector: 'edge[path = "internet"]', style: { 'line-color': cssVar('--path-internet'), 'target-arrow-color': cssVar('--path-internet') } },
@@ -1210,6 +1201,7 @@
     { key: 'port', label: 'Port', num: true },
     { key: 'service', label: 'Service' },
     { key: 'proto', label: 'Proto' },
+    { key: 'path', label: 'Path' },
     { key: 'bytes', label: 'Bytes', num: true, fmt: formatBytes },
     { key: 'packets', label: 'Packets', num: true, fmt: formatCount },
     { key: 'flows', label: 'Flows', num: true, fmt: formatCount },
@@ -1581,12 +1573,6 @@
     reload({ relayout: true });
   });
 
-  el.theme.addEventListener('click', () => {
-    state.theme = effectiveTheme() === 'light' ? 'dark' : 'light';
-    save('theme', state.theme);
-    applyTheme();
-  });
-
   el.auto.addEventListener('change', () => {
     state.auto = el.auto.checked;
     state.nextRefresh = Date.now() + REFRESH_MS;
@@ -1603,7 +1589,6 @@
   /* ---------- Start ---------- */
 
   async function boot() {
-    applyTheme();
     el.ringMode.value = state.ringMode;
     el.clusterMode.value = state.clusterMode;
     el.labelMode.value = state.labelMode;

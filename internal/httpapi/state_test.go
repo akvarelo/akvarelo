@@ -63,22 +63,48 @@ func TestDiagramExportImport(t *testing.T) {
 		t.Fatalf("import: %d %s", rec.Code, rec.Body)
 	}
 	var res struct {
-		ID           string `json:"id"`
-		ObjectsAdded int    `json:"objects_added"`
+		IDs          []string `json:"ids"`
+		ObjectsAdded int      `json:"objects_added"`
 	}
 	json.Unmarshal(rec.Body.Bytes(), &res)
-	if res.ObjectsAdded != 1 || !state.ValidID(res.ID) {
+	if res.ObjectsAdded != 1 || len(res.IDs) != 1 || !state.ValidID(res.IDs[0]) {
 		t.Fatalf("import result = %+v", res)
 	}
 	rec = call(t, s2, "GET", "/api/diagrams?full=1", "")
 	var list []state.Diagram
 	json.Unmarshal(rec.Body.Bytes(), &list)
-	if len(list) != 1 || !strings.Contains(string(list[0].Data), `"id":"`+res.ID+`"`) {
+	if len(list) != 1 || !strings.Contains(string(list[0].Data), `"id":"`+res.IDs[0]+`"`) {
 		t.Fatalf("diagrams after import = %s", rec.Body)
 	}
 
 	if rec := call(t, s2, "POST", "/api/diagrams/import", `{"format":"other"}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("foreign file accepted: %d", rec.Code)
+	}
+}
+
+func TestExportAllDiagrams(t *testing.T) {
+	s := stateServer(t)
+	call(t, s, "PUT", "/api/objects", `[{"id":"o1","name":"DCs"},{"id":"o2","name":"Other"}]`)
+	for _, id := range []string{"t1", "t2"} {
+		if rec := call(t, s, "PUT", "/api/diagrams/"+id, `{"name":"D `+id+`","data":{"id":"`+id+`"}}`); rec.Code != http.StatusNoContent {
+			t.Fatalf("put diagram: %d %s", rec.Code, rec.Body)
+		}
+	}
+	file := call(t, s, "GET", "/api/diagrams/export", "").Body.String()
+	s2 := stateServer(t)
+	rec := call(t, s2, "POST", "/api/diagrams/import", file)
+	var res struct {
+		IDs          []string `json:"ids"`
+		ObjectsAdded int      `json:"objects_added"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &res)
+	if rec.Code != http.StatusOK || len(res.IDs) != 2 || res.ObjectsAdded != 2 {
+		t.Fatalf("import: %d %s", rec.Code, rec.Body)
+	}
+	var list []state.Diagram
+	json.Unmarshal(call(t, s2, "GET", "/api/diagrams?full=1", "").Body.Bytes(), &list)
+	if len(list) != 2 {
+		t.Errorf("%d diagrams after import, want 2", len(list))
 	}
 }
 

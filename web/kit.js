@@ -92,8 +92,6 @@
   //   logo      SVG markup
   //   pages     [[id, href, label], ...] for the page tabs; one page: none
   //   settings  href of the tool's settings page, or null
-  //   themeKey  localStorage key of the theme
-  //   ownTheme  true: the page handles the theme button itself
   //   health    URL answering {version, mode?, home?, logout?}: home is
   //             the launcher's URL (behind the appliance), shown as apps
   //             icon; logout the login proxy's logout URL
@@ -137,27 +135,37 @@
       }).catch(() => {});
     }
 
-    if (!cfg.ownTheme) theme(cfg.themeKey || 'kit:theme');
+    theme();
   }
 
-  // theme wires the theme button: dark / light, stored per tool.
-  function theme(key) {
+  // dark reports the theme in effect: the chosen one, else the system's.
+  const dark = () => (document.documentElement.dataset.theme ||
+    (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'dark';
+
+  // theme wires the theme button. The choice is one for all tools on this
+  // host and applies to every open tab at once. A page that draws with the
+  // colours itself (canvas) listens for the document event kit:theme. The
+  // key is also read by a line in each page's head, before the first paint.
+  const THEME = 'kit:theme';
+  function theme() {
     const btn = document.getElementById('btn-theme');
-    const dark = () => (document.documentElement.dataset.theme ||
-      (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')) === 'dark';
-    const show = () => themeIcon(btn, !dark());
+    const show = () => {
+      btn.innerHTML = dark() ? MOON : SUN;
+      document.dispatchEvent(new Event('kit:theme'));
+    };
     btn.addEventListener('click', () => {
       const t = dark() ? 'light' : 'dark';
       document.documentElement.dataset.theme = t;
-      localStorage.setItem(key, JSON.stringify(t));
+      localStorage.setItem(THEME, JSON.stringify(t));
       show();
     });
+    window.addEventListener('storage', (ev) => {
+      if (ev.key !== THEME || !ev.newValue) return;
+      document.documentElement.dataset.theme = JSON.parse(ev.newValue);
+      show();
+    });
+    matchMedia('(prefers-color-scheme: light)').addEventListener('change', show);
     show();
-  }
-
-  // themeIcon shows the current theme on the button: sun or moon.
-  function themeIcon(btn, light) {
-    if (btn) btn.innerHTML = light ? SUN : MOON;
   }
 
   // settings turns a page into the settings layout: a list of the
@@ -238,5 +246,5 @@
     show();
   }
 
-  window.Kit = { header, settings, themeIcon, $, esc, num, bytes, ago, api, toast, showErr };
+  window.Kit = { header, settings, $, esc, num, bytes, ago, api, toast, showErr };
 })();
