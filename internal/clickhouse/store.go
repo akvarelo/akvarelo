@@ -228,16 +228,21 @@ func endpoint(addr string) (string, error) {
 // Endpoint reports the HTTP URL in use, for logging.
 func (s *Store) Endpoint() string { return s.endpoint }
 
-// query runs one statement and streams the JSONEachRow answer to fn.
+// query runs one read-only statement and streams the JSONEachRow answer
+// to fn.
 func (s *Store) query(ctx context.Context, sql string, params map[string]string, fn func([]byte) error) error {
 	v := url.Values{}
-	v.Set("database", s.cfg.Database)
 	v.Set("readonly", "2") // read only, but settings below may still be set
 	v.Set("output_format_json_quote_64bit_integers", "0")
 	for k, p := range params {
 		v.Set("param_"+k, p)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint+"?"+v.Encode(), strings.NewReader(sql))
+	return s.send(ctx, s.client, v, strings.NewReader(sql), fn)
+}
+
+func (s *Store) send(ctx context.Context, client *http.Client, v url.Values, body io.Reader, fn func([]byte) error) error {
+	v.Set("database", s.cfg.Database)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint+"?"+v.Encode(), body)
 	if err != nil {
 		return err
 	}
@@ -247,7 +252,7 @@ func (s *Store) query(ctx context.Context, sql string, params map[string]string,
 	if s.cfg.Password != "" {
 		req.Header.Set("X-ClickHouse-Key", s.cfg.Password)
 	}
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("clickhouse: %w", err)
 	}

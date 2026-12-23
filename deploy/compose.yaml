@@ -1,0 +1,84 @@
+# Akvarelo with a flow collector on one Docker host:
+# goflow2 -> Kafka -> ClickHouse <- Akvarelo.
+#   docker build -t akvarelo:local -f Containerfile . && docker compose -f deploy/compose.yaml up -d
+# Then point the exporters at this host and open http://localhost:8080.
+#
+# Akvarelo has no login of its own: it is published on localhost only. Put a
+# reverse proxy with a login in front before others may reach it.
+name: akvarelo
+
+services:
+  akvarelo:
+    image: akvarelo:local
+    restart: unless-stopped
+    command: [-demo=false, -clickhouse=clickhouse:8123, -rollup=flows_1h, -db=/data/akvarelo.db,
+      -networks=/data/networks.yaml, -exporters=/data/exporters.yaml]
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: [akvarelo-data:/data]
+    depends_on: [clickhouse]
+
+  # creates or updates the tables, then exits
+  schema:
+    image: akvarelo:local
+    restart: on-failure
+    command: [-create-tables=kafka:9092, -clickhouse=clickhouse:8123]
+    depends_on:
+      kafka: {condition: service_healthy}
+
+  goflow2:
+    image: docker.io/netsampler/goflow2:v2.2.7
+    restart: unless-stopped
+    command:
+      - -listen=netflow://:2055,netflow://:4739,sflow://:6343
+      - -mapping=/etc/goflow2/mapping.yaml
+      - -format=json
+      - -transport=kafka
+      - -transport.kafka.brokers=kafka:9092
+      - -transport.kafka.topic=flows
+      - -transport.kafka.compression=lz4
+    ports:
+      - 2055:2055/udp   # NetFlow v5/v9, IPFIX
+      - 4739:4739/udp   # IPFIX
+      - 6343:6343/udp   # sFlow
+    volumes: [./goflow2.yaml:/etc/goflow2/mapping.yaml:ro]
+    depends_on:
+      kafka: {condition: service_healthy}
+
+  # a buffer only: ClickHouse reads within seconds
+  kafka:
+    image: docker.io/apache/kafka:4.3.2
+    restart: unless-stopped
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: controller,broker
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: CLIENT://:9092,CONTROLLER://:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CLIENT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: CLIENT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: CLIENT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_LOG_RETENTION_HOURS: 12
+      KAFKA_LOG_RETENTION_BYTES: 4294967296
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx768m
+    volumes: [kafka-data:/var/lib/kafka/data]
+    healthcheck:
+      interval: 10s
+      start_period: 60s
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--list", "--bootstrap-server", "kafka:9092"]
+
+  clickhouse:
+    image: docker.io/clickhouse/clickhouse-server:26.8
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: 1   # no password; reachable on the Compose network only
+    cap_add: [SYS_NICE]
+    volumes: [clickhouse-data:/var/lib/clickhouse]
+
+volumes:
+  akvarelo-data:
+  kafka-data:
+  clickhouse-data:

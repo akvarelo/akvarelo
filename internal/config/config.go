@@ -17,8 +17,8 @@ type Config struct {
 	Services   map[int]string   `yaml:"services"`
 }
 
-// ClickHouseConfig describes the read-only access to the flow database,
-// over ClickHouse's HTTP interface. Ignored in demo mode.
+// ClickHouseConfig describes the access to the flow database, over
+// ClickHouse's HTTP interface. The graph only reads. Ignored in demo mode.
 type ClickHouseConfig struct {
 	Addr     string        `yaml:"addr"`
 	Database string        `yaml:"database"`

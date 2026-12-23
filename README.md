@@ -31,16 +31,18 @@ Docker host or in Kubernetes.
 flowchart LR
   R["Routers, switches"] -->|NetFlow / sFlow| A["collector<br>(goflow2 or Akvorado)"]
   A -->|writes flows| C[(ClickHouse)]
-  K[Akvarelo] -->|read-only SQL| C
+  K[Akvarelo] -->|SQL| C
   B[Browser] -->|HTTP| K
   K -.->|-demo| D[Demo generator]
 
   style K stroke-width:2px
 ```
 
-The collector owns collection and storage. Akvarelo only reads: it
-aggregates the flows into a graph and serves the UI that draws it. Its own
-data (diagrams, objects, filter templates, device names) sits in one SQLite
+The graph only reads: Akvarelo aggregates the flows and serves the UI that
+draws them. With goflow2 as collector it also looks after the database: it
+creates the tables and keeps exporter names and AS numbers in them (see
+[Running it](#running-it)). A database that Akvorado filled stays as it is.
+Its own data (diagrams, objects, filter templates, device names) sits in one SQLite
 file.
 
 ## Network connections
@@ -52,6 +54,7 @@ flowchart LR
   B[Browser] -->|"8080/tcp"| K[Akvarelo]
   K -->|"8123/tcp"| C
   K -->|"53/udp+tcp"| D["DNS server"]
+  K -->|"443/tcp, weekly"| I["iptoasn.com<br>(internet)"]
 ```
 
 | From | To | Port | For |
@@ -61,9 +64,14 @@ flowchart LR
 | Akvarelo | DNS server | 53/udp, 53/tcp | device names from PTR records |
 | flow exporters | collector | 2055, 4739, 6343/udp | NetFlow, IPFIX, sFlow; the ports of the appliance |
 
-**Internet: no rule needed.** Akvarelo itself opens no connection to it. The
-AS names come from dictionaries in ClickHouse; on the appliance its agent
-fills them from `iptoasn.com` (443/tcp, weekly). All rules of the appliance:
+**Internet: outgoing rules**
+
+| From | To | Port | For |
+| --- | --- | --- | --- |
+| Akvarelo | `iptoasn.com` | 443/tcp | table of AS numbers and names, weekly; only into tables made with `-create-tables`. `HTTPS_PROXY` is used, `-asn-url=` turns it off |
+
+Without it public addresses carry no provider name. Nothing on the internet
+needs to reach Akvarelo. All rules of the appliance:
 [network.md](https://github.com/akvarelo/appliance/blob/main/docs/network.md).
 
 ## Quick start
@@ -96,13 +104,36 @@ podman run --rm -p 8080:8080 akvarelo:dev -demo
 | `-db` | `akvarelo.db` | SQLite file for diagrams, custom objects, filter templates and device entries |
 | `-networks` | `networks.yaml` | network list: name, role, site and gateway per prefix (see `docs/architecture.md`) |
 | `-networks-readonly` | `false` | show the network list without editing it |
-| `-exporters` | – | exporter list (`exporters.yaml`: address, name, sampling rate) to edit in the settings; on the appliance the collector names flows from it |
+| `-exporters` | – | exporter list (`exporters.yaml`: address, name, sampling rate) to edit in the settings; new flows are stored with these names (tables of `-create-tables`) |
+| `-create-tables` | – | Kafka address (`host:port`) where goflow2 writes its flows: create or update the ClickHouse tables for them and exit |
+| `-asn-url` | `iptoasn.com`'s table | where the AS table is loaded from, weekly; empty: never |
 | `-home` | – | URL of a launcher with all tools (on the appliance `/`), shown as an apps icon in the header |
 | `-logout` | – | logout URL of the login proxy in front (on the appliance `/auth/logout`), shown as a button in the header |
 | `-clickhouse` | – | ClickHouse HTTP address, overrides the configuration |
 | `-rollup` | – | table of hourly sums (e.g. `flows_1h` on the appliance) for windows of 6 h and more; missing: raw flows |
 | `-log-level` | `info` | `debug`, `info`, `warn`, `error` |
 | `-version` | – | print the version and exit |
+
+## Running it
+
+One container, one port, one replica: its data is a SQLite file, keep `/data`
+on a volume. Ready to use in [`deploy/`](deploy):
+
+| File | Starts |
+| --- | --- |
+| [`compose.yaml`](deploy/compose.yaml) | Akvarelo with goflow2, Kafka and ClickHouse on one Docker host |
+| [`kubernetes.yaml`](deploy/kubernetes.yaml) | Akvarelo and goflow2 in a cluster that has Kafka and ClickHouse |
+
+**With goflow2:** `-create-tables=kafka:9092` creates the tables and exits;
+run it before each start (job or init container), it does nothing when they
+are current. Akvarelo then keeps the exporter names and the AS table in them.
+
+**With Akvorado:** point `-clickhouse` at its database and leave
+`-create-tables` out; it refuses to touch a `flows` table it did not create.
+
+**Login:** Akvarelo has none of its own. Put it behind a proxy that
+does authentication (Authelia, oauth2-proxy, an Ingress with either). The
+buttons for all apps and logging out appear only with `-home` and `-logout`.
 
 ## Status
 
@@ -302,8 +333,11 @@ ClickHouse cannot drift apart:
 | `ServicePeers` | how many peers reach a device on a port (server or client) |
 | `GroupsWithDevice` | the groups a search term matches |
 
-`web/kit.css` and `web/kit.js` are copies of the look shared by the three
-projects; the source is `ui/` in the appliance repository.
+The shared look (`kit.css`, `kit.js`) comes from the Go module
+[webkit](https://github.com/akvarelo/webkit) and is embedded too.
+
+`go test ./...` also opens every page in a headless Chromium (light, dark,
+two window sizes) when one is in `PATH`; without it these tests are skipped.
 
 Frontend libraries live in `web/vendor/` and are committed, so the binary
 pulls nothing from a CDN at runtime. Go modules are downloaded at build time

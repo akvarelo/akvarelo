@@ -3,6 +3,7 @@ module github.com/akvarelo/akvarelo
 go 1.27
 
 require (
+	github.com/akvarelo/webkit v0.1.1
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
 )

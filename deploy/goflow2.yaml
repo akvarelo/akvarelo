@@ -1,0 +1,24 @@
+# goflow2 mapping: only the fields the flows table needs, protocol as a
+# number, and the sampling rate from NetFlow v9 templates (IPFIX and sFlow
+# carry it in their own records, goflow2 reads those itself).
+formatter:
+  fields:
+    - time_received_ns
+    - sampler_address
+    - sampling_rate
+    - src_addr
+    - dst_addr
+    - src_as
+    - dst_as
+    - proto
+    - src_port
+    - dst_port
+    - bytes
+    - packets
+  render:
+    proto: none
+netflowv9:
+  mapping:
+    - field: 34 # samplingInterval in the template
+      destination: sampling_rate
+      endian: little

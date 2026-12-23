@@ -16,17 +16,22 @@ small data in SQLite and serves the web UI and API on one port.
 
 ## Data
 
-- **ClickHouse**: the `flows` table, read only. Large, append-only,
+- **ClickHouse**: the `flows` table, read only for the graph. Large, append-only,
   time-based. Columns as in Akvorado's table (`TimeReceived`,
   `SamplingRate`, `SrcAddr`, `DstAddr`, `SrcPort`, `DstPort`, `Proto`,
   `Bytes`, `Packets`, `ExporterName`, `SrcAS`/`DstAS`, `SrcNetName`, …);
-  the appliance's goflow2 collector writes the same names.
+  the tables for goflow2 (`internal/clickhouse/schema.sql`, created by
+  `-create-tables`) use the same names.
   Long windows read the hourly sums in `-rollup` (e.g. `flows_1h`). The
   search box and the port filter are turned into a WHERE condition first
   (addresses whose name matches, prefixes of matching networks, address
   text), so ClickHouse sends only rows that can match; Go then filters
   exactly as without it. A name not resolved yet, IPv6 text or a prefix
   load the whole window.
+- **Lists in ClickHouse**: `exporter_list` (names and sampling rates, from
+  `-exporters`), `asn_prefix_list` and `asn_list` (AS table, loaded weekly).
+  Akvarelo writes them, dictionaries read them while flows are stored. In
+  tables rather than files, so ClickHouse and Akvarelo share no volume.
 - **SQLite** (`-db`): diagrams, custom objects, filter templates, device
   entries (manual names, extra addresses). Small, edited data.
 - **networks.yaml** (`-networks`): the network list, see below.

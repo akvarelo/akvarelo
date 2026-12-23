@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akvarelo/akvarelo/internal/asn"
 	"github.com/akvarelo/akvarelo/internal/clickhouse"
 	"github.com/akvarelo/akvarelo/internal/config"
 	"github.com/akvarelo/akvarelo/internal/demo"
@@ -24,6 +25,7 @@ import (
 	"github.com/akvarelo/akvarelo/internal/networks"
 	"github.com/akvarelo/akvarelo/internal/state"
 	"github.com/akvarelo/akvarelo/web"
+	"github.com/akvarelo/webkit"
 )
 
 // version is set at release time via -ldflags.
@@ -46,6 +48,8 @@ func run() error {
 		webDir     = flag.String("web", "", "serve the frontend from this directory instead of the binary (development)")
 		netsPath   = flag.String("networks", "networks.yaml", "network list (name, role, site, gateway per prefix)")
 		netsRO     = flag.Bool("networks-readonly", false, "do not edit the network list in the web UI")
+		tables     = flag.String("create-tables", "", "Kafka address (host:port) where goflow2 writes its flows: create or update the ClickHouse tables for them and exit")
+		asnURL     = flag.String("asn-url", asn.URL, "table of AS numbers and names, loaded weekly into the tables of -create-tables; empty: never")
 		expPath    = flag.String("exporters", "", "exporter list to edit in the settings (name, sampling rate); empty: none")
 		logout     = flag.String("logout", "", "logout URL of the login proxy in front (e.g. /auth/logout), shown as a button in the header")
 		home       = flag.String("home", "", "URL of a launcher with all tools (e.g. the appliance's /), shown as an apps icon in the header")
@@ -81,6 +85,10 @@ func run() error {
 		cfg.ClickHouse.Rollup = *rollup
 	}
 
+	if *tables != "" {
+		return createTables(cfg, *tables, log)
+	}
+
 	paths := &netpath.Live{}
 	known := &networks.Live{}
 	dir := &flow.Directory{}
@@ -88,7 +96,12 @@ func run() error {
 	var (
 		store flow.Store
 		mode  string
+		keep  []func(context.Context) // run beside the server
 	)
+	var exporterList *exporters.File
+	if *expPath != "" {
+		exporterList = exporters.Open(*expPath)
+	}
 	if *useDemo {
 		d := demo.New(cfg.Services)
 		d.Paths = paths
@@ -107,6 +120,12 @@ func run() error {
 		forget = ch.Forget
 		store = ch
 		mode = "clickhouse"
+		if *asnURL != "" {
+			keep = append(keep, func(ctx context.Context) { ch.KeepASN(ctx, *asnURL) })
+		}
+		if exporterList != nil {
+			keep = append(keep, func(ctx context.Context) { ch.KeepExporters(ctx, exporterList.List) })
+		}
 		// ClickHouse may still be starting next to us: warn, do not abort.
 		pingCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := ch.Ping(pingCtx); err != nil {
@@ -147,10 +166,6 @@ func run() error {
 		return err
 	}
 
-	var exporterList *exporters.File
-	if *expPath != "" {
-		exporterList = exporters.Open(*expPath)
-	}
 	saveNetworks := nets.Save
 	if *netsRO {
 		saveNetworks = nil
@@ -181,6 +196,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	for _, f := range keep {
+		go f(ctx)
+	}
+
 	errCh := make(chan error, 1)
 	go func() {
 		log.Info("akvarelo is running", "address", cfg.Listen, "mode", mode, "version", version)
@@ -200,6 +219,31 @@ func run() error {
 	}
 }
 
+// createTables is the one-shot run of -create-tables. ClickHouse may still
+// be starting: it is given two minutes.
+func createTables(cfg config.Config, kafka string, log *slog.Logger) error {
+	ch, err := clickhouse.New(cfg.ClickHouse, nil, log)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for !ch.Up(ctx) {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("clickhouse %s does not answer", ch.Endpoint())
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if err := ch.CreateTables(ctx, kafka); err != nil {
+		return err
+	}
+	log.Info("tables ready", "endpoint", ch.Endpoint(), "database", cfg.ClickHouse.Database, "kafka", kafka)
+	return nil
+}
+
 // assetFS returns the frontend: from the binary by default, from disk with
 // -web.
 func assetFS(dir string) (fs.FS, error) {
@@ -210,7 +254,7 @@ func assetFS(dir string) (fs.FS, error) {
 		return nil, fmt.Errorf("web directory: %w", err)
 	}
 	slog.Info("serving frontend from disk", "directory", dir)
-	return os.DirFS(dir), nil
+	return webkit.With(os.DirFS(dir)), nil
 }
 
 func parseLevel(s string) (slog.Level, error) {

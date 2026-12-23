@@ -55,7 +55,7 @@
           pname = "akvarelo";
           version = "0.1.0";
           src = ./.;
-          vendorHash = "sha256-d+M6BbUQ1BV8vDroXmSC1OwGCnWkxKs7uLMIoF9SLWI=";
+          vendorHash = "sha256-DeHXRxfNAwtLHJ/T33RyrnvQH76hKhGvsDJ1yAOUVXU=";
           subPackages = [ "cmd/akvarelo" ];
           # 0.1.0-<commit>, with "-dirty" for uncommitted changes
           ldflags = [ "-s" "-w" "-X main.version=0.1.0-${self.shortRev or self.dirtyShortRev or "dev"}" ];

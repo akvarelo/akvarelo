@@ -1,0 +1,144 @@
+# Akvarelo and the goflow2 collector in Kubernetes. Kafka and ClickHouse are
+# expected to exist; put their addresses into the two places marked (1), the
+# ClickHouse login into the Secret, and the image you built or pulled (2).
+#   kubectl create namespace netflow
+#   kubectl -n netflow create configmap goflow2 --from-file=mapping.yaml=deploy/goflow2.yaml
+#   kubectl -n netflow apply -f deploy/kubernetes.yaml
+#
+# Akvarelo has no login of its own. The Service is reachable inside the
+# cluster only; publish it through an Ingress that asks for a login (e.g.
+# oauth2-proxy or Authelia).
+apiVersion: v1
+kind: Secret
+metadata:
+  name: akvarelo
+stringData:
+  config.yaml: |
+    clickhouse:
+      addr: clickhouse:8123        # (1)
+      username: default
+      password: ""
+      rollup: flows_1h
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: akvarelo
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: {storage: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: akvarelo
+  labels: {app: akvarelo}
+spec:
+  replicas: 1                      # one: its data is a SQLite file
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: akvarelo}
+  template:
+    metadata:
+      labels: {app: akvarelo}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        # Creates or updates the tables. Leave it out when another collector
+        # (Akvorado) looks after the database.
+        - name: create-tables
+          image: akvarelo:local    # (2)
+          args: [-create-tables=kafka:9092, -config=/etc/akvarelo/config.yaml]   # (1)
+          securityContext: &strict
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/akvarelo, readOnly: true}
+      containers:
+        - name: akvarelo
+          image: akvarelo:local    # (2)
+          args: [-demo=false, -config=/etc/akvarelo/config.yaml, -db=/data/akvarelo.db,
+            -networks=/data/networks.yaml, -exporters=/data/exporters.yaml]
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /api/health, port: http}
+          livenessProbe:
+            httpGet: {path: /api/health, port: http}
+            periodSeconds: 30
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 2Gi}
+          securityContext: *strict
+          volumeMounts:
+            - {name: config, mountPath: /etc/akvarelo, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: config
+          secret: {secretName: akvarelo}
+        - name: data
+          persistentVolumeClaim: {claimName: akvarelo}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: akvarelo
+spec:
+  selector: {app: akvarelo}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: goflow2
+  labels: {app: goflow2}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: goflow2}
+  template:
+    metadata:
+      labels: {app: goflow2}
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: goflow2
+          image: docker.io/netsampler/goflow2:v2.2.7
+          args:
+            - -listen=netflow://:2055,netflow://:4739,sflow://:6343
+            - -mapping=/etc/goflow2/mapping.yaml
+            - -format=json
+            - -transport=kafka
+            - -transport.kafka.brokers=kafka:9092   # (1)
+            - -transport.kafka.topic=flows
+            - -transport.kafka.compression=lz4
+          ports:
+            - {name: netflow, containerPort: 2055, protocol: UDP}
+            - {name: ipfix, containerPort: 4739, protocol: UDP}
+            - {name: sflow, containerPort: 6343, protocol: UDP}
+          volumeMounts:
+            - {name: mapping, mountPath: /etc/goflow2, readOnly: true}
+      volumes:
+        - name: mapping
+          configMap: {name: goflow2}
+---
+# The exporters send here. "Local" keeps their source address: it is how
+# Akvarelo tells them apart.
+apiVersion: v1
+kind: Service
+metadata:
+  name: goflow2
+spec:
+  type: LoadBalancer
+  externalTrafficPolicy: Local
+  selector: {app: goflow2}
+  ports:
+    - {name: netflow, port: 2055, targetPort: netflow, protocol: UDP}
+    - {name: ipfix, port: 4739, targetPort: ipfix, protocol: UDP}
+    - {name: sflow, port: 6343, targetPort: sflow, protocol: UDP}
