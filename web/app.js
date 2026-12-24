@@ -996,8 +996,11 @@
     if (d.services && d.services.length) {
       html += '<table class="svc-table"><thead><tr><th>Service</th><th>Port</th><th>Bytes</th></tr></thead><tbody>';
       html += d.services.map((s) =>
-        `<tr><td>${escapeHTML(s.name)}</td><td>${s.port}</td><td>${formatBytes(s.bytes)}</td></tr>`).join('');
+        `<tr><td>${escapeHTML(s.name)}</td><td>${s.port || '–'}</td><td>${formatBytes(s.bytes)}</td></tr>`).join('');
       html += '</tbody></table>';
+      if (d.services.some((s) => /\/high$/.test(s.name))) {
+        html += '<p class="hint">high: no end is on a known port. <a href="inventory.html#services">Name the service</a></p>';
+      }
     }
     return html;
   }
@@ -1617,7 +1620,7 @@
         .join(' ');
       if (!el.mode.textContent) el.mode.textContent = 'v' + health.version + (health.mode === 'demo' ? ' · demo data' : '');
       el.services.innerHTML = services
-        .map((s) => `<option value="${escapeHTML(s.name)}">${s.port}</option>`)
+        .map((s) => `<option value="${escapeHTML(s.name)}">${s.port}${s.addr ? ' on ' + escapeHTML(s.addr) : ''}</option>`)
         .join('');
     } catch {
       el.mode.textContent = 'Backend unreachable';

@@ -10,7 +10,7 @@ import (
 func TestPages(t *testing.T) {
 	b := browsertest.Open(t)
 	url := browsertest.Start(t, "-demo", "-listen=ADDR", "-networks=networks.yaml", "-exporters=exporters.yaml")
-	browsertest.Check(t, b, url, "/inventory.html#networks", "/inventory.html#undocumented", "/inventory.html#devices", "/inventory.html#exporters")
+	browsertest.Check(t, b, url, "/inventory.html#networks", "/inventory.html#undocumented", "/inventory.html#devices", "/inventory.html#services", "/inventory.html#exporters")
 
 	p := b.Page(t, 1500, 900)
 	p.Go(url + "/")
@@ -39,5 +39,37 @@ func TestPages(t *testing.T) {
 	p.Click("#mm-nets")
 	p.Wait("!/<br>|subgraph/.test(document.getElementById('mm-text').value)")
 	p.Wait("!dg.cy().nodes('.member')[0].data('shown').includes('\\n')")
+	p.NoErrors()
+}
+
+// A port named in the settings has that name everywhere, and a diagram that
+// had picked it as a high port keeps it.
+func TestDeviceServices(t *testing.T) {
+	b := browsertest.Open(t)
+	url := browsertest.Start(t, "-demo", "-listen=ADDR", "-networks=networks.yaml", "-exporters=exporters.yaml")
+	p := b.Page(t, 1500, 900)
+	p.Go(url + "/")
+	p.Eval(`fetch('api/diagrams/d1', {method: 'PUT', body: JSON.stringify({name: 'sql', data: {id: 'd1', name: 'sql',
+		members: ['grp:Clients-Workshop', 'dev:10.20.10.25'], ports: {'dev:10.20.10.25>grp:Clients-Workshop': ['tcp/0']}}})}).then((r) => r.status)`, nil)
+	const picked = "[...dg.view().links.get('grp:Clients-Workshop>dev:10.20.10.25')?.ports.values() || []].filter((p) => p.included).map((p) => p.label).join()"
+	p.Eval("localStorage.setItem('akvarelo:dg-ui', JSON.stringify({active: 'd1', view: 'diagram'}))", nil)
+
+	p.Go(url + "/inventory.html#services")
+	p.Wait("document.querySelector('[data-sadd]')")
+	p.Click("[data-sadd]")
+	p.Wait("document.querySelector('#svc-body [data-k=name]').value === 'MSSQL'")
+	p.Click("#svc-save")
+	p.Wait("document.getElementById('svc-info').textContent === 'Saved.' && !document.querySelector('[data-sadd]') && document.querySelector('#svc-body').textContent.includes('sql01')")
+	p.Looks()
+
+	p.Go(url + "/")
+	p.Wait(picked + " === 'TCP/50421 MSSQL'")
+	p.Wait(`fetch('api/flows?by=device&limit=5000&port=MSSQL').then((r) => r.json()).then((t) =>
+		['1433', '50421'].every((n) => t.rows.some((r) => r.port == n)) && t.rows.every((r) => r.service === 'MSSQL'))`)
+	p.Wait(`fetch('api/flows.csv?by=device&filter=' + encodeURIComponent('Service = "tcp/high"')).then((r) => r.text()).then((t) => t.trim().split('\n').length === 1)`)
+
+	// unpicked stays unpicked
+	p.Eval("dg.store.tabs[0].ports = {'grp:Clients-Workshop>dev:10.20.10.25': ['tcp/1433'], 'dev:10.20.10.25>grp:Clients-Workshop': ['tcp/0']}; document.getElementById('dg-window').dispatchEvent(new Event('change'))", nil)
+	p.Wait("document.getElementById('dg-spinner').hidden && " + picked + " === ''")
 	p.NoErrors()
 }

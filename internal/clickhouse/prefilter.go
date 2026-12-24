@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,6 +43,10 @@ func (s *Store) prefilter(ctx context.Context, q flow.Query) (string, map[string
 	if q.Port != 0 {
 		parts = append(parts, fmt.Sprintf("(SrcPort = %d OR DstPort = %d)", q.Port, q.Port))
 	}
+	if ports := s.portsOf(q.Service); len(ports) > 0 {
+		list := strings.Join(ports, ", ")
+		parts = append(parts, fmt.Sprintf("(SrcPort IN (%s) OR DstPort IN (%s))", list, list))
+	}
 	if needle := strings.ToLower(strings.TrimSpace(q.Search)); needle != "" {
 		cond, ok := s.searchCondition(ctx, needle)
 		if !ok {
@@ -54,6 +59,37 @@ func (s *Store) prefilter(ctx context.Context, q flow.Query) (string, map[string
 		return "", nil
 	}
 	return " AND " + strings.Join(parts, " AND "), params
+}
+
+// portsOf returns the ports a service can be on; none when that is open
+// (tcp/high, ICMP).
+func (s *Store) portsOf(service string) []string {
+	if service == "" {
+		return nil
+	}
+	set := map[int]bool{}
+	for p, n := range s.services {
+		if strings.EqualFold(n, service) {
+			set[p] = true
+		}
+	}
+	for _, d := range s.Dir.Services() {
+		if strings.EqualFold(d.Name, service) {
+			set[int(d.Port)] = true
+		}
+	}
+	// "tcp/50421", the name of a port without one
+	if _, n, ok := strings.Cut(service, "/"); ok {
+		if p, err := strconv.Atoi(n); err == nil {
+			set[p] = true
+		}
+	}
+	ports := make([]string, 0, len(set))
+	for p := range set {
+		ports = append(ports, strconv.Itoa(p))
+	}
+	sort.Strings(ports)
+	return ports
 }
 
 // searchCondition: one end of the conversation matches the needle by

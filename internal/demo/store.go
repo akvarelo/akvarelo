@@ -107,6 +107,7 @@ func buildConvos(p pools) []convo {
 		{"Admin SSH", p.admins, concat(p.proxy, p.revProxy, p.mgmt), 22, "tcp", 5, 6000, 300000},
 		{"NTP", concat(p.allClients, p.servers), p.dcs, 123, "udp", 8, 90, 200},
 		{"updates", p.allClients, p.extCloud, 443, "tcp", 10, 100000, 9000000},
+		{"SQL Server instance on a dynamic port", p.workshop, p.sqlSrv, 50421, "tcp", 8, 4000, 500000},
 	}
 }
 
@@ -219,8 +220,12 @@ func (s *Store) Records(ctx context.Context, q flow.Query, fn func(flow.Record))
 			if r.TS.Before(q.From) || !r.TS.Before(q.To) {
 				continue
 			}
+			port := r.Port
+			if s.unnamed(r) {
+				port = 0
+			}
 			fn(flow.Record{
-				Src: s.end(r.Src), Dst: s.end(r.Dst), Port: r.Port, Proto: r.Proto,
+				Src: s.end(r.Src), Dst: s.end(r.Dst), Port: port, Proto: r.Proto,
 				Path:  s.Paths.Path(r.Src, r.Dst),
 				Bytes: r.Bytes * scale, Packets: r.Packets * scale, Flows: scale,
 				First: r.TS, Last: r.TS,
@@ -228,6 +233,49 @@ func (s *Store) Records(ctx context.Context, q flow.Query, fn func(flow.Record))
 		}
 	}
 	return nil
+}
+
+// unnamed: a high port nobody named; as with real flows, those are not told
+// apart (see the ClickHouse store).
+func (s *Store) unnamed(r record) bool {
+	if _, ok := s.Services[int(r.Port)]; ok || r.Port < 32768 {
+		return false
+	}
+	_, ok := s.DeviceService(r.Dst, r.Proto, r.Port)
+	return !ok
+}
+
+// ServiceCandidates lists the high ports nobody named yet.
+func (s *Store) ServiceCandidates(_ context.Context, since time.Duration) ([]flow.ServiceCandidate, error) {
+	type key struct {
+		addr, proto string
+		port        uint16
+	}
+	found := map[key]*flow.ServiceCandidate{}
+	clients := map[key]map[string]bool{}
+	now := time.Now().Unix() / 60
+	for idx := now - min(int64(since.Minutes()), 60); idx < now; idx++ {
+		for _, r := range s.bucketFor(idx) {
+			if !s.unnamed(r) {
+				continue
+			}
+			k := key{r.Dst, r.Proto, r.Port}
+			if found[k] == nil {
+				found[k] = &flow.ServiceCandidate{Addr: r.Dst, Name: s.DeviceName(r.Dst), Proto: r.Proto, Port: r.Port,
+					Guess: "MSSQL", Reason: "demo data"}
+				clients[k] = map[string]bool{}
+			}
+			clients[k][r.Src] = true
+			found[k].Flows++
+			found[k].Bytes += r.Bytes
+		}
+	}
+	out := []flow.ServiceCandidate{}
+	for k, c := range found {
+		c.Clients = len(clients[k])
+		out = append(out, *c)
+	}
+	return out, nil
 }
 
 // minutes returns the minute buckets of the window, last excluded.
@@ -253,6 +301,11 @@ func (s *Store) end(addr string) flow.End {
 func (s *Store) DeviceName(addr string) string {
 	name, _, _ := s.NameInfo(addr)
 	return name
+}
+
+// DeviceService returns the name a user gave this port of addr.
+func (s *Store) DeviceService(addr, proto string, port uint16) (string, bool) {
+	return s.Dir.Service(addr, proto, port)
 }
 
 // Gateway returns where addr terminates; "" without gateways in the list.

@@ -3,6 +3,7 @@ package flow
 import (
 	"context"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,6 +29,8 @@ type Record struct {
 	Src, Dst              End
 	Port                  uint16
 	Proto                 string
+	Service               string // filled in by Reader, as is Named; see Agg
+	Named                 bool
 	Path                  string // see package netpath; "" when unknown
 	Exporter              string
 	Bytes, Packets, Flows uint64
@@ -43,6 +46,8 @@ type Source interface {
 	Records(ctx context.Context, q Query, fn func(Record)) error
 	// DeviceName returns the name of a device, "" when it has none.
 	DeviceName(addr string) string
+	// DeviceService returns the name a user gave this port of the device.
+	DeviceService(addr, proto string, port uint16) (string, bool)
 	// Gateway returns where an address terminates (see package netpath).
 	Gateway(addr string) string
 }
@@ -51,8 +56,36 @@ type Source interface {
 // in memory. Stores embed it.
 type Reader struct {
 	Source Source
-	// Services resolves a port for the Service field of the filter.
+	// Services is the service table: port to name.
 	Services map[int]string
+}
+
+// ServiceName translates a port with the service table. Unknown ports keep
+// their number.
+func ServiceName(services map[int]string, port uint16, proto string) string {
+	if name, ok := services[int(port)]; ok {
+		return name
+	}
+	proto = strings.ToLower(proto)
+	switch {
+	case port == 0 && (proto == "tcp" || proto == "udp"):
+		// tcp/udp on port 0 stands for "no end on a known or low port"
+		return proto + "/high"
+	case port == 0:
+		return proto
+	case proto == "":
+		return strconv.Itoa(int(port))
+	}
+	return proto + "/" + strconv.Itoa(int(port))
+}
+
+// service names what the record's destination serves: the one place that
+// decides it, for the graph, the tables, the filters and the diagrams.
+func (rd Reader) service(r Record) (name string, named bool) {
+	if n, ok := rd.Source.DeviceService(r.Dst.Addr, r.Proto, r.Port); ok {
+		return n, true
+	}
+	return ServiceName(rd.Services, r.Port, r.Proto), false
 }
 
 // scan walks the records that pass the query's filters.
@@ -66,6 +99,10 @@ func (rd Reader) scan(ctx context.Context, q Query, fn func(Record)) error {
 	}
 	return rd.Source.Records(ctx, q, func(r Record) {
 		if q.Port != 0 && r.Port != q.Port {
+			return
+		}
+		r.Service, r.Named = rd.service(r)
+		if q.Service != "" && !strings.EqualFold(r.Service, q.Service) {
 			return
 		}
 		if !filter.Match(q.Filter, filterRow{r, rd}) {
@@ -115,7 +152,7 @@ func (f filterRow) FilterString(field string) string {
 	case "Proto":
 		return f.Proto
 	case "Service":
-		return f.rd.Services[int(f.Port)]
+		return f.Service
 	case "Exporter":
 		return f.Exporter
 	case "Path":
@@ -170,17 +207,17 @@ func (rd Reader) key(e End, q Query) NodeKey {
 // largest first.
 func (rd Reader) Aggregate(ctx context.Context, q Query) ([]Agg, error) {
 	type key struct {
-		src, dst    string
-		port        uint16
-		proto, path string
+		src, dst             string
+		port                 uint16
+		proto, service, path string
 	}
 	acc := map[key]*Agg{}
 	err := rd.scan(ctx, q, func(r Record) {
 		src, dst := rd.key(r.Src, q), rd.key(r.Dst, q)
-		k := key{src.ID(), dst.ID(), r.Port, r.Proto, r.Path}
+		k := key{src.ID(), dst.ID(), r.Port, r.Proto, r.Service, r.Path}
 		a, ok := acc[k]
 		if !ok {
-			a = &Agg{Src: src, Dst: dst, Port: r.Port, Proto: r.Proto, Path: r.Path}
+			a = &Agg{Src: src, Dst: dst, Port: r.Port, Proto: r.Proto, Service: r.Service, Named: r.Named, Path: r.Path}
 			acc[k] = a
 		}
 		a.Bytes += r.Bytes
@@ -301,22 +338,27 @@ func (rd Reader) ServicePeers(ctx context.Context, q Query) ([]PeerCount, error)
 		port  uint16
 		proto string
 	}
-	acc := map[key]map[string]struct{}{}
+	type service struct {
+		name  string
+		named bool
+		peers map[string]struct{}
+	}
+	acc := map[key]*service{}
 	if err := rd.scan(ctx, q, func(r Record) {
 		if !q.IsExpanded(r.Dst.Group) {
 			return
 		}
 		k := key{rd.device(r.Dst, q), r.Port, r.Proto}
 		if acc[k] == nil {
-			acc[k] = map[string]struct{}{}
+			acc[k] = &service{r.Service, r.Named, map[string]struct{}{}}
 		}
-		acc[k][r.Src.Addr] = struct{}{}
+		acc[k].peers[r.Src.Addr] = struct{}{}
 	}); err != nil {
 		return nil, err
 	}
 	out := make([]PeerCount, 0, len(acc))
-	for k, set := range acc {
-		out = append(out, PeerCount{Addr: k.addr, Port: k.port, Proto: k.proto, Peers: len(set)})
+	for k, s := range acc {
+		out = append(out, PeerCount{Addr: k.addr, Port: k.port, Proto: k.proto, Peers: len(s.peers), Service: s.name, Named: s.named})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Addr != out[j].Addr {

@@ -131,10 +131,11 @@ WHERE src_addr != '' AND dst_addr != '';
 -- Hourly sums for long windows: a week of raw flows is hundreds of millions
 -- of rows, the sums a few million. Bytes and packets are multiplied by the
 -- sampling rate already (SamplingRate is 1 here). A random client port
--- (>= 32768, facing a port below) becomes 65535: the server port, the
--- addresses and the sums stay exact, only the client port number goes.
--- Created once and not replaced: the view feeds it from every insert into
--- flows; replacing it would lose the rows in between.
+-- (>= 32768, facing a port from 1 to 32767) becomes 65535: the server port,
+-- the addresses and the sums stay exact, only the client port number goes.
+-- Port 0 means the exporter did not know the port, so the other one stays.
+-- The view feeds it from every insert into flows; dropping it would lose the
+-- rows in between, so tables.go changes its query in place.
 CREATE TABLE IF NOT EXISTS flows_1h (
   TimeReceived DateTime CODEC(DoubleDelta, LZ4),
   ExporterName LowCardinality(String),
@@ -165,8 +166,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS flows_1h_mv TO flows_1h AS
 SELECT
   toStartOfHour(TimeReceived) AS TimeReceived,
   ExporterName, SrcAddr, DstAddr, SrcAS, DstAS, Proto,
-  if(SrcPort >= 32768 AND DstPort < 32768, 65535, SrcPort) AS SrcPort,
-  if(DstPort >= 32768 AND SrcPort < 32768, 65535, DstPort) AS DstPort,
+  if(SrcPort >= 32768 AND DstPort BETWEEN 1 AND 32767, 65535, SrcPort) AS SrcPort,
+  if(DstPort >= 32768 AND SrcPort BETWEEN 1 AND 32767, 65535, DstPort) AS DstPort,
   sum(Bytes * SamplingRate) AS Bytes,
   sum(Packets * SamplingRate) AS Packets,
   count() AS Flows

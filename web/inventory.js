@@ -1,5 +1,5 @@
-// Settings page: network list, undocumented networks, device entries,
-// flow exporters. The layout (section list, search) comes from kit.js.
+// Settings page: network list, undocumented networks, device entries, device
+// services, flow exporters. The layout (section list, search) comes from kit.js.
 (() => {
   'use strict';
 
@@ -169,6 +169,87 @@
     if (m) edit(decodeURIComponent(m[1]));
   }
 
+  /* ---------- device services ---------- */
+
+  let svcs = [];
+  let cands = [];
+
+  function renderServices() {
+    $('svc-body').innerHTML = svcs.length ? svcs.map((v, i) => `<tr data-i="${i}">
+        <td><input data-k="addr" aria-label="Address" value="${esc(v.addr)}" placeholder="192.0.2.25"></td>
+        <td>${v.device ? esc(v.device) : '<span class="muted">–</span>'}</td>
+        <td><select data-k="proto" aria-label="Protocol">${['tcp', 'udp'].map((p) => `<option ${p === v.proto ? 'selected' : ''}>${p}</option>`).join('')}</select></td>
+        <td><input data-k="port" aria-label="Port" type="number" min="1" max="65535" value="${v.port || ''}" placeholder="50421"></td>
+        <td><input data-k="name" aria-label="Service" value="${esc(v.name)}" placeholder="MSSQL" maxlength="40"></td>
+        <td class="acts"><button type="button" data-sdel="${i}">Remove</button></td></tr>`).join('')
+      : '<tr><td colspan="6" class="muted">No services named yet.</td></tr>';
+  }
+  function readServices() {
+    return [...$('svc-body').querySelectorAll('tr[data-i]')].map((tr) => {
+      const o = { device: svcs[+tr.dataset.i].device };
+      for (const i of tr.querySelectorAll('[data-k]')) o[i.dataset.k] = i.value.trim();
+      o.port = +o.port || 0;
+      return o;
+    });
+  }
+  function renderCandidates() {
+    const listed = new Set(svcs.map((v) => `${v.addr} ${v.proto}/${v.port}`));
+    $('cand-body').innerHTML = cands.length ? cands.map((c, i) => `<tr>
+        <td><code>${esc(c.addr)}</code></td><td>${c.name ? esc(c.name) : '<span class="muted">–</span>'}</td>
+        <td>${esc(c.proto)}/${c.port}</td><td class="num">${c.clients}</td><td class="num">${bytes(c.bytes)}</td>
+        <td>${c.guess ? `${esc(c.guess)} <span class="muted">${esc(c.reason)}</span>` : '<span class="muted">–</span>'}</td>
+        <td class="acts">${listed.has(`${c.addr} ${c.proto}/${c.port}`) ? '' : `<button type="button" data-sadd="${i}">Name it</button>`}</td></tr>`).join('')
+      : '<tr><td colspan="7" class="muted">Nothing found.</td></tr>';
+  }
+  async function loadServices() {
+    try {
+      svcs = await api('GET', 'api/device-services');
+      renderServices();
+    } catch (err) { showErr('svc-err', err); }
+    loadCandidates();
+  }
+  async function loadCandidates() {
+    $('cand-body').innerHTML = '<tr><td colspan="7" class="muted">loading …</td></tr>';
+    try {
+      cands = await api('GET', 'api/device-services/candidates');
+      renderCandidates();
+    } catch (err) {
+      $('cand-body').innerHTML = `<tr><td colspan="7" class="inv-err">${esc(err.message)}</td></tr>`;
+    }
+  }
+  function addService(c) {
+    svcs = readServices();
+    svcs.push(c ? { addr: c.addr, device: c.name, proto: c.proto, port: c.port, name: c.guess || '' }
+      : { addr: '', device: '', proto: 'tcp', port: 0, name: '' });
+    renderServices();
+    renderCandidates();
+    $('svc-info').textContent = 'Not saved yet.';
+    $('svc-body').querySelector(`tr:last-child [data-k=${c ? 'name' : 'addr'}]`).focus();
+  }
+  $('svc-add').addEventListener('click', () => addService());
+  $('cand-body').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-sadd]');
+    if (b) addService(cands[+b.dataset.sadd]);
+  });
+  $('svc-body').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-sdel]');
+    if (!b) return;
+    svcs = readServices();
+    svcs.splice(+b.dataset.sdel, 1);
+    renderServices();
+    renderCandidates();
+    $('svc-info').textContent = 'Not saved yet.';
+  });
+  $('svc-save').addEventListener('click', async () => {
+    showErr('svc-err');
+    try {
+      svcs = await api('PUT', 'api/device-services', readServices().map(({ addr, proto, port, name }) => ({ addr, proto, port, name })));
+      renderServices();
+      $('svc-info').textContent = 'Saved.';
+      loadCandidates();
+    } catch (err) { showErr('svc-err', err); }
+  });
+
   /* ---------- flow exporters ---------- */
 
   let exps = [];
@@ -247,5 +328,6 @@
   fromHash();
   loadNetworks();
   loadDevices();
+  loadServices();
   loadExporters();
 })();

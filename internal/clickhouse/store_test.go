@@ -496,3 +496,5 @@ func (s recordSource) Records(_ context.Context, _ flow.Query, fn func(flow.Reco
 }
 func (recordSource) DeviceName(string) string { return "" }
 func (recordSource) Gateway(string) string    { return "" }
+
+func (recordSource) DeviceService(string, string, uint16) (string, bool) { return "", false }

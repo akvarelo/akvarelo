@@ -17,7 +17,14 @@ type fakeStore struct {
 	hits    []string
 }
 
-func (f *fakeStore) Aggregate(context.Context, Query) ([]Agg, error) { return f.aggs, nil }
+func (f *fakeStore) Aggregate(context.Context, Query) ([]Agg, error) {
+	for i := range f.aggs {
+		if a := &f.aggs[i]; a.Service == "" {
+			a.Service = ServiceName(testServices, a.Port, a.Proto)
+		}
+	}
+	return f.aggs, nil
+}
 func (f *fakeStore) Groups(context.Context, Query) ([]GroupInfo, error) {
 	return f.groups, nil
 }
@@ -29,6 +36,11 @@ func (f *fakeStore) Devices(_ context.Context, _ Query, groups map[string]bool) 
 	return out, nil
 }
 func (f *fakeStore) ServicePeers(context.Context, Query) ([]PeerCount, error) {
+	for i := range f.peers {
+		if p := &f.peers[i]; p.Service == "" {
+			p.Service = ServiceName(testServices, p.Port, p.Proto)
+		}
+	}
 	return f.peers, nil
 }
 func (f *fakeStore) GroupsWithDevice(context.Context, Query) ([]string, error) {
@@ -37,9 +49,11 @@ func (f *fakeStore) GroupsWithDevice(context.Context, Query) ([]string, error) {
 func (f *fakeStore) Ping(context.Context) error { return nil }
 func (f *fakeStore) Close() error               { return nil }
 
+var testServices = map[int]string{53: "DNS", 445: "SMB", 443: "HTTPS"}
+
 func testBuilder() Builder {
 	return Builder{
-		Services:     map[int]string{53: "DNS", 445: "SMB", 443: "HTTPS"},
+		Services:     testServices,
 		RoleMinPeers: 3,
 		RoleMaxPort:  1024,
 		MaxEdges:     100,
@@ -77,11 +91,10 @@ func TestQueryValidate(t *testing.T) {
 }
 
 func TestServiceNameFallback(t *testing.T) {
-	b := testBuilder()
-	if got := b.ServiceName(445, "tcp"); got != "SMB" {
+	if got := ServiceName(testServices, 445, "tcp"); got != "SMB" {
 		t.Errorf("known port: %q", got)
 	}
-	if got := b.ServiceName(9999, "tcp"); got != "tcp/9999" {
+	if got := ServiceName(testServices, 9999, "tcp"); got != "tcp/9999" {
 		t.Errorf("unknown port: %q", got)
 	}
 }

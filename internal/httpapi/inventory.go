@@ -28,6 +28,9 @@ func (s *Server) routeInventory() {
 	if s.state == nil {
 		return
 	}
+	s.mux.HandleFunc("GET /api/device-services", s.handleDeviceServices)
+	s.mux.HandleFunc("PUT /api/device-services", s.handlePutDeviceServices)
+	s.mux.HandleFunc("GET /api/device-services/candidates", s.handleServiceCandidates)
 	s.mux.HandleFunc("GET /api/devices", s.handleDevices)
 	s.mux.HandleFunc("GET /api/devices/{addr}", s.handleDevice)
 	s.mux.HandleFunc("PUT /api/devices/{addr}", s.handlePutDevice)
@@ -44,7 +47,11 @@ func (s *Server) LoadDevices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.dir.Set(list)
+	services, err := s.state.DeviceServices(ctx)
+	if err != nil {
+		return err
+	}
+	s.dir.Set(list, services...)
 	if f, ok := s.store.(forgetter); ok {
 		f.Forget()
 	}
@@ -144,6 +151,60 @@ func (s *Server) handlePutExporters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// namedService is a device service as the UI shows it.
+type namedService struct {
+	flow.DeviceService
+	Device string `json:"device"` // name of the device, "" when unknown
+}
+
+func (s *Server) handleDeviceServices(w http.ResponseWriter, r *http.Request) {
+	list, err := s.state.DeviceServices(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	out := make([]namedService, 0, len(list))
+	for _, v := range list {
+		n := namedService{DeviceService: v}
+		if ns, ok := s.store.(nameSource); ok {
+			n.Device, _, _ = ns.NameInfo(s.dir.Main(v.Addr))
+		}
+		out = append(out, n)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handlePutDeviceServices replaces the list and returns it.
+func (s *Server) handlePutDeviceServices(w http.ResponseWriter, r *http.Request) {
+	var list []flow.DeviceService
+	if !readJSON(w, r, &list) {
+		return
+	}
+	if err := s.state.PutDeviceServices(r.Context(), list); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.LoadDevices(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.handleDeviceServices(w, r)
+}
+
+// handleServiceCandidates lists high ports of the last 24 hours that look
+// like services without a name.
+func (s *Server) handleServiceCandidates(w http.ResponseWriter, r *http.Request) {
+	out := []flow.ServiceCandidate{}
+	if f, ok := s.store.(flow.ServiceFinder); ok {
+		var err error
+		if out, err = f.ServiceCandidates(r.Context(), 24*time.Hour); err != nil {
+			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // deviceInfo is one device as the UI shows it.

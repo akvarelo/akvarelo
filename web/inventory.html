@@ -66,6 +66,27 @@
       </table>
     </section>
 
+    <section id="services" class="set-section" data-group="Inventory" data-title="Device services" data-keywords="ports names high dynamic mssql sql rpc tcp udp">
+      <h2>Device services</h2>
+      <p class="muted">Names for ports of single devices, e.g. a SQL Server instance on a dynamic port. They win over the
+        built-in port names and apply everywhere: graph, table, filters, diagrams and exports, also for past flows.</p>
+      <table class="inv-table">
+        <thead><tr><th>Address</th><th>Device</th><th>Protocol</th><th>Port</th><th>Service</th><th></th></tr></thead>
+        <tbody id="svc-body"></tbody>
+      </table>
+      <p><button type="button" id="svc-add">Add service</button>
+        <button type="button" class="primary" id="svc-save">Save</button>
+        <span class="muted" id="svc-info"></span></p>
+      <p class="inv-err" id="svc-err" hidden></p>
+      <h3>Ports that look like a service</h3>
+      <p class="muted">High ports (32768 and up) that at least three clients used in the last 24 h. Without a name they are
+        shown as tcp/high or udp/high. A dynamic port can change when the service restarts; it then shows up here again.</p>
+      <table class="inv-table">
+        <thead><tr><th>Address</th><th>Device</th><th>Port</th><th class="num">Clients</th><th class="num">Bytes</th><th>Probably</th><th></th></tr></thead>
+        <tbody id="cand-body"></tbody>
+      </table>
+    </section>
+
     <section id="exporters" class="set-section" data-group="Collection" data-title="Flow exporters" data-keywords="netflow ipfix sflow router switch firewall sampling vswitch">
       <h2>Flow exporters</h2>
       <p class="muted">Routers, firewalls and switches that send NetFlow, IPFIX or sFlow. The name replaces the address in

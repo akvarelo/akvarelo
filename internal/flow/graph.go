@@ -168,25 +168,6 @@ type Builder struct {
 	Clusters string
 }
 
-// ServiceName translates a port into a service name. Unknown ports keep their
-// number.
-func (b Builder) ServiceName(port uint16, proto string) string {
-	if name, ok := b.Services[int(port)]; ok {
-		return name
-	}
-	if port == 0 {
-		// tcp/udp on port 0 stands for "both ends on unknown high ports"
-		if p := strings.ToLower(proto); p == "tcp" || p == "udp" {
-			return p + "/high"
-		}
-		return strings.ToLower(proto)
-	}
-	if proto == "" {
-		return fmt.Sprintf("%d", port)
-	}
-	return fmt.Sprintf("%s/%d", strings.ToLower(proto), port)
-}
-
 // knownService reports whether a port appears in the service table.
 func (b Builder) knownService(port uint16) bool {
 	_, ok := b.Services[int(port)]
@@ -289,7 +270,7 @@ func (b Builder) Build(ctx context.Context, store Store, q Query, rings, cluster
 		e.Bytes += a.Bytes
 		e.Packets += a.Packets
 		e.Flows += a.Flows
-		e.addService(a, b)
+		e.addService(a)
 		if a.Path != "" {
 			if e.Paths == nil {
 				e.Paths = map[string]uint64{}
@@ -640,7 +621,7 @@ func (b Builder) assignRoles(nodes *nodeSet, counts []PeerCount) {
 		if c.Peers < minPeers {
 			continue
 		}
-		if int(c.Port) > b.RoleMaxPort && !b.knownService(c.Port) {
+		if int(c.Port) > b.RoleMaxPort && !c.Named && !b.knownService(c.Port) {
 			continue
 		}
 		id := NodeKey{Kind: KindDevice, Addr: c.Addr}.ID()
@@ -649,7 +630,7 @@ func (b Builder) assignRoles(nodes *nodeSet, counts []PeerCount) {
 			set = map[string]struct{}{}
 			served[id] = set
 		}
-		set[b.ServiceName(c.Port, c.Proto)] = struct{}{}
+		set[c.Service] = struct{}{}
 	}
 	for _, n := range nodes.byID {
 		if n.Kind != KindDevice {
@@ -671,9 +652,9 @@ func (b Builder) assignRoles(nodes *nodeSet, counts []PeerCount) {
 }
 
 // addService books an aggregate row onto the matching service slot of an edge.
-func (e *Edge) addService(a Agg, b Builder) {
+func (e *Edge) addService(a Agg) {
 	for i := range e.Services {
-		if e.Services[i].Port == a.Port && e.Services[i].Proto == a.Proto {
+		if e.Services[i].Port == a.Port && e.Services[i].Proto == a.Proto && e.Services[i].Name == a.Service {
 			e.Services[i].Bytes += a.Bytes
 			e.Services[i].Packets += a.Packets
 			e.Services[i].Flows += a.Flows
@@ -682,7 +663,7 @@ func (e *Edge) addService(a Agg, b Builder) {
 	}
 	e.Services = append(e.Services, EdgeService{
 		Port:    a.Port,
-		Name:    b.ServiceName(a.Port, a.Proto),
+		Name:    a.Service,
 		Proto:   a.Proto,
 		Bytes:   a.Bytes,
 		Packets: a.Packets,
@@ -708,8 +689,12 @@ func (e *Edge) finish() {
 		return
 	}
 	e.Label = e.Services[0].Name
-	if len(e.Services) > 1 {
-		e.Label = fmt.Sprintf("%s +%d", e.Services[0].Name, len(e.Services)-1)
+	names := map[string]bool{} // one service may answer on several ports
+	for _, s := range e.Services {
+		names[s.Name] = true
+	}
+	if len(names) > 1 {
+		e.Label = fmt.Sprintf("%s +%d", e.Services[0].Name, len(names)-1)
 	}
 	if len(e.Services) > 8 {
 		e.Services = e.Services[:8]

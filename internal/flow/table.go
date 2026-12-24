@@ -28,6 +28,7 @@ type FlowRow struct {
 	DstRole  string `json:"dstRole"`
 	Port     uint16 `json:"port"`
 	Service  string `json:"service"`
+	Named    bool   `json:"named,omitempty"` // the service was entered for this device
 	Proto    string `json:"proto"`
 	Path     string `json:"path,omitempty"` // see package netpath
 	Bytes    uint64 `json:"bytes"`
@@ -114,7 +115,8 @@ func (b Builder) Table(ctx context.Context, store Store, q Query, mode string, l
 			DstSite:  info[a.Dst.Group].Site,
 			DstRole:  info[a.Dst.Group].Role,
 			Port:     a.Port,
-			Service:  b.ServiceName(a.Port, a.Proto),
+			Service:  a.Service,
+			Named:    a.Named,
 			Proto:    a.Proto,
 			Path:     a.Path,
 			Bytes:    a.Bytes,

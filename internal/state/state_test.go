@@ -140,3 +140,47 @@ func TestExportImport(t *testing.T) {
 		t.Errorf("after import: %+v", got)
 	}
 }
+
+func TestDeviceServices(t *testing.T) {
+	ctx := context.Background()
+	open := func() *DB {
+		db, err := Open(filepath.Join(t.TempDir(), "s.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	db := open()
+	if l, err := db.DeviceServices(ctx); err != nil || l == nil || len(l) != 0 {
+		t.Fatalf("empty: %v, %v", l, err)
+	}
+	ok := flow.DeviceService{Addr: "::ffff:192.0.2.25", Proto: "TCP", Port: 50421, Name: " MSSQL "}
+	for _, bad := range [][]flow.DeviceService{
+		{{Addr: "x", Proto: "tcp", Port: 1, Name: "A"}},
+		{{Addr: "192.0.2.1", Proto: "icmp", Port: 1, Name: "A"}},
+		{{Addr: "192.0.2.1", Proto: "tcp", Name: "A"}},
+		{{Addr: "192.0.2.1", Proto: "tcp", Port: 1, Name: "443"}},
+		{{Addr: "192.0.2.1", Proto: "tcp", Port: 1, Name: "tcp/high"}},
+		{ok, ok},
+	} {
+		if err := db.PutDeviceServices(ctx, bad); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if err := db.PutDeviceServices(ctx, []flow.DeviceService{ok}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Export(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := open()
+	if err := other.Import(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	l, err := other.DeviceServices(ctx)
+	if err != nil || len(l) != 1 || l[0] != (flow.DeviceService{Addr: "192.0.2.25", Proto: "tcp", Port: 50421, Name: "MSSQL"}) {
+		t.Errorf("after export and import: %+v, %v", l, err)
+	}
+}

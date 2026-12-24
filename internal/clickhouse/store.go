@@ -322,9 +322,10 @@ func (s *Store) Close() error {
 }
 
 // The direction of a flow is normalised to client -> server. Each end gets a
-// rank: a port from the service table 2, any port below the dynamic range 1,
-// a dynamic (ephemeral) port 0. The higher rank is the server; on a tie the
-// lower port is. When the source wins, the flow is a reply and both ends swap.
+// rank: a port a user named for this device 3, a port from the service table
+// 2, any port below the dynamic range 1, a dynamic (ephemeral) port 0, as is
+// port 0, which only says that the exporter did not know the port. The higher
+// rank is the server; on a tie the lower port is. When the source wins, the flow is a reply and both ends swap.
 // Ephemeral client ports disappear from the grouping that way. A multicast
 // destination (ff00::/8, 224.0.0.0/4) is never a client, so those flows keep
 // their direction (DHCPv6 546 -> 547, for example).
@@ -341,8 +342,8 @@ const loadSQL = `SELECT * EXCEPT (src_as0, dst_as0),
 FROM (WITH
   DstAddr >= toIPv6('ff00::')
     OR (DstAddr >= toIPv6('::ffff:224.0.0.0') AND DstAddr <= toIPv6('::ffff:239.255.255.255')) AS dst_multicast,
-  if(has({svc:Array(UInt16)}, SrcPort), 2, if(SrcPort < 32768, 1, 0)) AS src_rank,
-  if(has({svc:Array(UInt16)}, DstPort), 2, if(DstPort < 32768, 1, 0)) AS dst_rank,
+  %s AS src_rank,
+  %s AS dst_rank,
   SrcPort != 0 AND NOT dst_multicast
     AND (src_rank > dst_rank OR (src_rank = dst_rank AND SrcPort < DstPort)) AS swap,
   Proto IN (6, 17) AND src_rank = 0 AND dst_rank = 0 AS high
@@ -371,6 +372,26 @@ GROUP BY src, dst, src_net, dst_net, src_role, dst_role, src_site, dst_site, src
 ORDER BY bytes DESC
 LIMIT %d)
 FORMAT JSONEachRow`
+
+// rank is the SQL for the rank of one end ("Src" or "Dst"), see loadSQL.
+func (s *Store) rank(end string) string {
+	named := ""
+	var ports, tuples []string
+	for _, d := range s.Dir.Services() {
+		a, err := netip.ParseAddr(d.Addr)
+		if err != nil {
+			continue
+		}
+		ports = append(ports, strconv.Itoa(int(d.Port)))
+		tuples = append(tuples, fmt.Sprintf("(toIPv6('%s'), %d, %d)", a, protoNumber(d.Proto), d.Port))
+	}
+	if len(tuples) > 0 {
+		// The port alone rules out nearly every flow.
+		named = fmt.Sprintf("%[1]sPort IN (%[2]s) AND (%[1]sAddr, Proto, %[1]sPort) IN (%[3]s), 3, ",
+			end, strings.Join(ports, ", "), strings.Join(tuples, ", "))
+	}
+	return fmt.Sprintf("multiIf(%[2]shas({svc:Array(UInt16)}, %[1]sPort), 2, %[1]sPort BETWEEN 1 AND 32767, 1, 0)", end, named)
+}
 
 type row struct {
 	Src       string `json:"src"`
@@ -417,6 +438,11 @@ func (s *Store) DeviceName(addr string) string {
 		return n
 	}
 	return s.names.name(addr)
+}
+
+// DeviceService returns the name a user gave this port of addr.
+func (s *Store) DeviceService(addr, proto string, port uint16) (string, bool) {
+	return s.Dir.Service(addr, proto, port)
 }
 
 // Gateway returns where addr terminates; "" without gateways in the list.
@@ -487,7 +513,7 @@ func (s *Store) load(ctx context.Context, from, to time.Time, pre string, prePar
 		for k, v := range preParams {
 			params[k] = v
 		}
-		return s.query(ctx, fmt.Sprintf(loadSQL, srcAS, dstAS, srcName, dstName, flows, table, pre, MaxRecords), params,
+		return s.query(ctx, fmt.Sprintf(loadSQL, srcAS, dstAS, srcName, dstName, s.rank("Src"), s.rank("Dst"), flows, table, pre, MaxRecords), params,
 			func(b []byte) error {
 				var r row
 				if err := json.Unmarshal(b, &r); err != nil {
@@ -599,6 +625,14 @@ func unmap(s string) string {
 		return s
 	}
 	return a.Unmap().String()
+}
+
+// protoNumber is the reverse of protoName for the protocols with ports.
+func protoNumber(name string) uint8 {
+	if name == "udp" {
+		return 17
+	}
+	return 6
 }
 
 func protoName(p uint8) string {

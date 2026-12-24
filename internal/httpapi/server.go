@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -174,10 +175,14 @@ func (s *Server) handleServices(w http.ResponseWriter, _ *http.Request) {
 	type svc struct {
 		Port int    `json:"port"`
 		Name string `json:"name"`
+		Addr string `json:"addr,omitempty"` // only on this device
 	}
 	out := make([]svc, 0, len(s.cfg.Services))
 	for port, name := range s.cfg.Services {
 		out = append(out, svc{Port: port, Name: name})
+	}
+	for _, v := range s.dir.Services() {
+		out = append(out, svc{Port: int(v.Port), Name: v.Name, Addr: v.Addr})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -509,11 +514,9 @@ func (s *Server) parseQuery(r *http.Request) (flow.Query, error) {
 	}
 
 	if raw := strings.TrimSpace(v.Get("port")); raw != "" {
-		port, err := s.resolvePort(raw)
-		if err != nil {
+		if err := s.parsePort(raw, &q); err != nil {
 			return q, err
 		}
-		q.Port = port
 	}
 
 	for _, raw := range v["expanded"] {
@@ -542,21 +545,32 @@ func (s *Server) parseQuery(r *http.Request) (flow.Query, error) {
 // windowStep rounds the end of open windows; see parseQuery.
 const windowStep = 30 * time.Second
 
-// resolvePort accepts a port number or a service name from the
-// configuration.
-func (s *Server) resolvePort(raw string) (uint16, error) {
+// portName matches what flow.ServiceName calls a port without a name.
+var portName = regexp.MustCompile(`^(icmp|icmpv6|gre|esp|sctp|\d+|(tcp|udp|sctp|\d+)/(high|\d+))$`)
+
+// parsePort accepts a port number or a service by its name: from the service
+// table, entered for a device, or as shown for a port without a name
+// ("tcp/8123", "tcp/high").
+func (s *Server) parsePort(raw string, q *flow.Query) error {
 	if n, err := strconv.Atoi(raw); err == nil {
 		if n < 0 || n > 65535 {
-			return 0, fmt.Errorf("port %d is outside 0-65535", n)
+			return fmt.Errorf("port %d is outside 0-65535", n)
 		}
-		return uint16(n), nil
+		q.Port = uint16(n)
+		return nil
 	}
-	for port, name := range s.cfg.Services {
-		if strings.EqualFold(name, raw) {
-			return uint16(port), nil
-		}
+	known := portName.MatchString(strings.ToLower(raw))
+	for _, name := range s.cfg.Services {
+		known = known || strings.EqualFold(name, raw)
 	}
-	return 0, fmt.Errorf("unknown service %q", raw)
+	for _, v := range s.dir.Services() {
+		known = known || strings.EqualFold(v.Name, raw)
+	}
+	if !known {
+		return fmt.Errorf("unknown service %q", raw)
+	}
+	q.Service = raw
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

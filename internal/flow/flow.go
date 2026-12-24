@@ -80,6 +80,7 @@ type Query struct {
 	Search    string // IP, prefix, device or group name
 	Direction Direction
 	Port      uint16 // 0 = every port
+	Service   string // service name as shown, any case; "" = every service
 	// Filter is the parsed advanced expression, nil when none was given. It
 	// applies on top of the simple fields above.
 	Filter filter.Expr
@@ -117,6 +118,10 @@ type Agg struct {
 	Dst   NodeKey
 	Port  uint16
 	Proto string
+	// Service is the name of the service (see Reader.service); Named is set
+	// when a user entered it for this device.
+	Service string
+	Named   bool
 	// Path is the way the traffic takes (local, routed, firewall, internet), empty
 	// when the store does not know where networks terminate.
 	Path    string
@@ -155,6 +160,9 @@ type PeerCount struct {
 	Port  uint16
 	Proto string
 	Peers int
+	// Service and Named are as in Agg.
+	Service string
+	Named   bool
 }
 
 // Store is the data source behind Akvarelo; see Reader for the shared part
@@ -264,6 +272,26 @@ type Conversation struct {
 // have to care.
 type ConversationSource interface {
 	Conversations(ctx context.Context, q Query) ([]Conversation, error)
+}
+
+// ServiceCandidate is a high port of a device that several clients use, like
+// a service nobody named yet.
+type ServiceCandidate struct {
+	Addr    string `json:"addr"`
+	Name    string `json:"name"` // of the device
+	Proto   string `json:"proto"`
+	Port    uint16 `json:"port"`
+	Clients int    `json:"clients"`
+	Flows   uint64 `json:"flows"`
+	Bytes   uint64 `json:"bytes"`
+	// Guess is a likely service name and Reason why; both may be empty.
+	Guess  string `json:"guess,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// ServiceFinder is implemented by stores that can look for such ports.
+type ServiceFinder interface {
+	ServiceCandidates(ctx context.Context, since time.Duration) ([]ServiceCandidate, error)
 }
 
 // SeenExporter is an exporter that sent flows recently.

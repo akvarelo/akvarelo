@@ -52,11 +52,11 @@ func TestCreateTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := strings.Join(got(), "\n;;\n")
-	if n := len(got()); n != 14 {
-		t.Errorf("%d statements, want 14", n)
+	if n := len(got()); n != 15 {
+		t.Errorf("%d statements, want 15", n)
 	}
 	for _, want := range []string{"kafka_broker_list = 'kafka:9092'", "CREATE TABLE IF NOT EXISTS flows (",
-		`SOURCE(CLICKHOUSE(DB 'default' TABLE 'asn_list' USER 'default' PASSWORD 'it\'s'))`, "CREATE MATERIALIZED VIEW IF NOT EXISTS flows_1h_mv"} {
+		`SOURCE(CLICKHOUSE(DB 'default' TABLE 'asn_list' USER 'default' PASSWORD 'it\'s'))`, "CREATE MATERIALIZED VIEW IF NOT EXISTS flows_1h_mv", "ALTER TABLE flows_1h_mv MODIFY QUERY\nSELECT"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("missing: %s", want)
 		}

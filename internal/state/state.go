@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
@@ -309,6 +310,74 @@ func (s *DB) PutDevice(ctx context.Context, e flow.DeviceEntry) error {
 	return err
 }
 
+const keyServices = "device_services"
+
+// a name that a filter or a port field cannot mistake for something else
+var serviceNameRE = regexp.MustCompile(`^\p{L}[\p{L}\p{N} ._()+-]{0,39}$`)
+
+// cleanServices checks and normalises a list of device services.
+func cleanServices(list []flow.DeviceService) ([]flow.DeviceService, error) {
+	out := make([]flow.DeviceService, 0, len(list))
+	seen := map[string]bool{}
+	for _, v := range list {
+		var err error
+		if v.Addr, err = canonAddr(strings.TrimSpace(v.Addr)); err != nil {
+			return nil, err
+		}
+		v.Proto, v.Name = strings.ToLower(v.Proto), strings.TrimSpace(v.Name)
+		id := fmt.Sprintf("%s %s/%d", v.Addr, v.Proto, v.Port)
+		switch {
+		case v.Proto != "tcp" && v.Proto != "udp":
+			return nil, fmt.Errorf("%s: the protocol must be tcp or udp", id)
+		case v.Port == 0:
+			return nil, fmt.Errorf("%s: a port from 1 to 65535 is needed", v.Addr)
+		case !serviceNameRE.MatchString(v.Name):
+			return nil, fmt.Errorf("%s: the name must start with a letter and may hold letters, digits, spaces and . _ ( ) + - (at most 40)", id)
+		case seen[id]:
+			return nil, fmt.Errorf("%s is listed twice", id)
+		}
+		seen[id] = true
+		out = append(out, v)
+	}
+	key := func(s string) netip.Addr { a, _ := netip.ParseAddr(s); return a }
+	sort.SliceStable(out, func(i, j int) bool {
+		if c := key(out[i].Addr).Compare(key(out[j].Addr)); c != 0 {
+			return c < 0
+		}
+		return out[i].Port < out[j].Port
+	})
+	return out, nil
+}
+
+// DeviceServices returns the services users named on single devices.
+func (s *DB) DeviceServices(ctx context.Context) ([]flow.DeviceService, error) {
+	raw, err := s.Document(ctx, keyServices)
+	if err != nil {
+		return nil, err
+	}
+	out := []flow.DeviceService{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("%s: %w", keyServices, err)
+	}
+	if out == nil {
+		out = []flow.DeviceService{}
+	}
+	return out, nil
+}
+
+// PutDeviceServices replaces that list.
+func (s *DB) PutDeviceServices(ctx context.Context, list []flow.DeviceService) error {
+	list, err := cleanServices(list)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	return s.PutDocument(ctx, keyServices, raw)
+}
+
 // DeleteDevice removes the entry of one device.
 func (s *DB) DeleteDevice(ctx context.Context, addr string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE addr = ?`, addr)
@@ -317,10 +386,11 @@ func (s *DB) DeleteDevice(ctx context.Context, addr string) error {
 
 // Dump is the whole state as one document, for the appliance export.
 type Dump struct {
-	Diagrams        []Diagram          `json:"diagrams"`
-	Objects         json.RawMessage    `json:"objects"`
-	FilterTemplates []FilterTemplate   `json:"filter_templates"`
-	Devices         []flow.DeviceEntry `json:"devices"`
+	Diagrams        []Diagram            `json:"diagrams"`
+	Objects         json.RawMessage      `json:"objects"`
+	FilterTemplates []FilterTemplate     `json:"filter_templates"`
+	Devices         []flow.DeviceEntry   `json:"devices"`
+	DeviceServices  []flow.DeviceService `json:"device_services"`
 }
 
 // Export returns the whole state.
@@ -343,12 +413,19 @@ func (s *DB) Export(ctx context.Context) (Dump, error) {
 			d.FilterTemplates = append(d.FilterTemplates, f)
 		}
 	}
-	d.Devices, err = s.Devices(ctx)
+	if d.Devices, err = s.Devices(ctx); err != nil {
+		return d, err
+	}
+	d.DeviceServices, err = s.DeviceServices(ctx)
 	return d, err
 }
 
 // Import replaces the whole state with d in one transaction.
 func (s *DB) Import(ctx context.Context, d Dump) error {
+	services, err := cleanServices(d.DeviceServices)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -377,6 +454,14 @@ func (s *DB) Import(ctx context.Context, d Dump) error {
 			string(d.Objects), ts); err != nil {
 			return err
 		}
+	}
+	raw, err := json.Marshal(services)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO documents (key, data, updated) VALUES (?, ?, ?)`,
+		keyServices, string(raw), ts); err != nil {
+		return err
 	}
 	for _, f := range d.FilterTemplates {
 		if !ValidID(f.ID) || builtIn(f.ID) {

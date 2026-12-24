@@ -127,6 +127,7 @@
     }
     $('dg-status').textContent = `${data.rows.length} device pairs · ${data.devices.size} devices` +
       (body.meta && body.meta.truncated ? ' · truncated!' : '');
+    carryPorts();
     // Browsers show the option label more prominently than the value, so the
     // label carries the name as well.
     fillObjectList();
@@ -153,9 +154,47 @@
   const devLabel = (addr) => { const d = data.devices.get(addr); return (d && d.name) || addr; };
   const pid = (r) => `${r.proto}/${r.port}`;
   const plabel = (r) => {
+    if (!r.port) return r.proto.toUpperCase() + (/\/high$/.test(r.service) ? '/high' : '');
     const svc = r.service && r.service.toLowerCase() !== `${r.proto}/${r.port}`.toLowerCase() ? ' ' + r.service : '';
     return `${r.proto.toUpperCase()}/${r.port}${svc}`;
   };
+
+  // A port that gets a name (Settings, Device services) leaves "high ports"
+  // (tcp/0) and may turn the connection round; a random high port saved from
+  // an old window is tcp/0 now. What was picked stays picked: once per
+  // connection and port, so it can be unpicked again.
+  function carryPorts() {
+    let changed = false;
+    for (const t of store.tabs) {
+      const memberOf = memberFn(t);
+      const now = new Map(); // connection -> its ports in this window
+      const check = new Map();
+      for (const r of data.rows) {
+        const s = memberOf(r.srcAddr, r); const d = memberOf(r.dstAddr, r);
+        if (!s || !d) continue;
+        const canon = s.canon + '>' + d.canon;
+        const back = d.canon + '>' + s.canon;
+        for (const k of [canon, back]) now.set(k, (now.get(k) || new Set()).add(pid(r)));
+        if (r.named || (!r.port && /^(tcp|udp)$/.test(r.proto))) check.set(canon + ' ' + pid(r), { canon, back, r });
+      }
+      const moved = new Set(t.moved);
+      for (const [key, { canon, back, r }] of check) {
+        if (moved.has(key)) continue;
+        const picked = [...(t.ports[canon] || []), ...(t.ports[back] || [])];
+        const was = picked.some((p) => {
+          const [proto, port] = p.split('/');
+          if (proto !== r.proto || p === pid(r)) return false;
+          return r.port ? port === '0' : Number(port) >= 32768 && !now.get(canon).has(p);
+        });
+        if (!was) continue;
+        moved.add(key);
+        t.moved = [...moved];
+        t.ports[canon] = [...new Set([...(t.ports[canon] || []), pid(r)])];
+        changed = true;
+      }
+    }
+    if (changed) save();
+  }
   const portSummary = (ports) => ports.map((p) => esc(p.label)).join(', ');
 
   /* ---------- custom objects ----------
@@ -391,6 +430,8 @@
       const k = pid(r);
       if (!m.has(k)) m.set(k, { id: k, label: plabel(r), proto: r.proto, port: r.port, bytes: 0, included, elsewhere: new Set() });
       const p = m.get(k);
+      // the same port can have a name on one device and another on the next
+      if (r.service && !p.label.toLowerCase().includes(lc(r.service)) && r.port) p.label += ', ' + r.service;
       p.bytes += r.bytes;
       for (const n of used.get(i) || []) p.elsewhere.add(n);
     };
@@ -940,6 +981,9 @@
 
   const nodeLabel = (id) => (view.nodes.get(id) || {}).label || id.slice(4);
 
+  const HIGH_HINT = `<p class="muted">high: no end is on a known port.
+    <a href="inventory.html#services">Name the service</a></p>`;
+
   // portForm lists the ports of a canonical link with checkboxes.
   function portForm(link) {
     const ports = [...link.ports.values()].sort((a, b) => b.bytes - a.bytes);
@@ -948,7 +992,7 @@
       const warn = p.elsewhere.size ? `<span class="warn" title="already documented there">⚠ in ${esc([...p.elsewhere].join(', '))}</span>` : '';
       return `<label><input type="checkbox" data-pid="${esc(p.id)}" ${checked ? 'checked' : ''}>
         <span>${esc(p.label)} <span class="muted">${bytes(p.bytes)}</span> ${warn}</span></label>`;
-    }).join('')}</div>`;
+    }).join('')}</div>${ports.some((p) => !p.port && /\/high$/i.test(p.label)) ? HIGH_HINT : ''}`;
   }
 
   function renderSide() {
@@ -1559,7 +1603,7 @@
       applyFilter();
     });
     api('GET', 'api/services').then((list) => {
-      $('services').innerHTML = list.map((x) => `<option value="${esc(x.name)}" label="${esc(x.name)} · ${x.port}">`).join('');
+      $('services').innerHTML = list.map((x) => `<option value="${esc(x.name)}" label="${esc(x.name)} · ${x.port}${x.addr ? ' on ' + esc(x.addr) : ''}">`).join('');
     }).catch(() => {});
     for (const what of ['ips', 'nets']) {
       const boxes = [$('f-' + what), $('mm-' + what)];

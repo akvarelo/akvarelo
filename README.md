@@ -191,6 +191,11 @@ flowchart TB
   bundle rather than once per edge.
 * **Roles** are a heuristic: a device that was reached on a fixed port by at
   least `role_min_peers` distinct addresses counts as a server.
+* **Services** come from the port table, or from a name entered for one port
+  of one device (Settings, Device services), e.g. a SQL Server instance on
+  50421. Such a name also tells which end is the server. TCP and UDP with
+  neither end on a named port or one below 32768 is shown as `tcp/high`;
+  the settings list high ports that several clients use, to be named.
 * **The flow table** below the graph follows the same filters. Group by
   device, subnet or whatever the graph has open; toggle columns; export CSV.
 
@@ -248,6 +253,7 @@ the AGPL too.
 
 `config.example.yaml` lists every value; all of them are optional. The
 `services` section extends the built-in port table rather than replacing it.
+Names for a port of a single device belong in the web UI.
 
 ```yaml
 listen: ":8080"
@@ -273,7 +279,9 @@ services:
 | `GET /api/group/{name}` | subgraph of one group |
 | `GET /api/flows` | aggregated flow table |
 | `GET /api/flows.csv` | the same rows as CSV |
-| `GET /api/services` | port-to-service table |
+| `GET /api/services` | port-to-service table, with the device services |
+| `GET`, `PUT /api/device-services` | names for ports of single devices |
+| `GET /api/device-services/candidates` | high ports of the last 24 h that look like a service |
 | `GET /api/filter/fields` | fields the advanced filter accepts |
 | `GET`, `PUT /api/networks` | network list and undocumented private /24s |
 | `GET`, `PUT /api/exporters` | exporter list (`-exporters`) and the exporters seen in the last 24 h |

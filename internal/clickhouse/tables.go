@@ -30,6 +30,8 @@ var schema string
 
 var sourceRE = regexp.MustCompile(`\{\{source (\w+)\}\}`)
 
+const keptView = "CREATE MATERIALIZED VIEW IF NOT EXISTS "
+
 func quote(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
 }
@@ -55,6 +57,11 @@ func (s *Store) statements(kafka string) []string {
 	for _, st := range strings.Split(strings.Join(lines, "\n"), ";\n") {
 		if st = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(st), ";")); st != "" {
 			out = append(out, st)
+			// A view that is kept takes over a changed query.
+			if head, query, ok := strings.Cut(st, " AS\n"); ok && strings.HasPrefix(head, keptView) {
+				name := strings.Fields(strings.TrimPrefix(head, keptView))[0]
+				out = append(out, "ALTER TABLE "+name+" MODIFY QUERY\n"+query)
+			}
 		}
 	}
 	return out

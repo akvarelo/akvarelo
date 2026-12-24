@@ -207,8 +207,8 @@ func TestParseQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if q.Port != 445 {
-		t.Errorf("service name not resolved: %d", q.Port)
+	if q.Service != "SMB" {
+		t.Errorf("service name not resolved: %q", q.Service)
 	}
 	if q.Direction != flow.DirSrc || q.Search != "dc01" {
 		t.Errorf("wrong filter: %+v", q)

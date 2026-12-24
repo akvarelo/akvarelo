@@ -100,7 +100,7 @@ func collapseClusters(nodes []Node, edges []Edge, q Query, b Builder) ([]Node, [
 		m.Packets += e.Packets
 		m.Flows += e.Flows
 		for _, s := range e.Services {
-			m.addService(Agg{Port: s.Port, Proto: s.Proto, Bytes: s.Bytes, Packets: s.Packets, Flows: s.Flows}, b)
+			m.addService(Agg{Port: s.Port, Proto: s.Proto, Service: s.Name, Bytes: s.Bytes, Packets: s.Packets, Flows: s.Flows})
 		}
 		for p, n := range e.Paths {
 			if m.Paths == nil {
