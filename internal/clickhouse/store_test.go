@@ -89,14 +89,14 @@ func TestSpecialGroups(t *testing.T) {
 		"::ffff:224.0.0.251": "Multicast",
 		"203.0.113.8":        "203.0.113.0/24",
 	} {
-		if got := group(addr, "", 0, "", false); got != want {
+		if got := group(addr, "", 0, "", ""); got != want {
 			t.Errorf("group(%q) = %q, want %q", addr, got, want)
 		}
 		if want != "203.0.113.0/24" && !flow.IsInternal(addr) {
 			t.Errorf("%s should count as internal", addr)
 		}
 	}
-	if group("239.255.255.250", "SSDP", 0, "", false) != "SSDP" {
+	if group("239.255.255.250", "SSDP", 0, "", "") != "SSDP" {
 		t.Error("an Akvorado network name wins over the special group")
 	}
 	for _, tc := range []struct {
@@ -110,7 +110,7 @@ func TestSpecialGroups(t *testing.T) {
 		{"10.0.0.1", 65000, "Private", "10.0.0.0/24"}, // internal stays per /24
 		{"203.0.113.8", 0, "", "203.0.113.0/24"},
 	} {
-		if got := group(tc.addr, "", tc.as, tc.name, false); got != tc.want {
+		if got := group(tc.addr, "", tc.as, tc.name, ""); got != tc.want {
 			t.Errorf("group(%s, AS%d %q) = %q, want %q", tc.addr, tc.as, tc.name, got, tc.want)
 		}
 	}
@@ -426,3 +426,73 @@ func TestFoldAS(t *testing.T) {
 		t.Errorf("internal client folded: %s", g)
 	}
 }
+
+// An opened AS* shows providers; a search for one of them its addresses, and
+// the device table always addresses.
+func TestOtherASProviders(t *testing.T) {
+	var recs []record
+	for i := 1; i <= TopAS+moreAS+2; i++ {
+		for host := 1; host <= 2; host++ {
+			recs = append(recs, record{Src: "10.0.0.1", SrcNet: "Clients", Dst: fmt.Sprintf("203.0.%d.%d", i, host), Port: 443, Proto: "tcp",
+				DstAS: uint32(64500 + i), DstASName: fmt.Sprintf("Net%d", i), Bytes: uint64(1000 - i), Flows: 1})
+		}
+	}
+	recs = append(recs, record{Src: "10.0.0.1", SrcNet: "Clients", Dst: "198.51.100.7", Port: 443, Proto: "tcp", Bytes: 5, Flows: 1})
+	foldAS(recs)
+	src := recordSource{}
+	for _, r := range recs {
+		src = append(src, r.flowRecord())
+	}
+	rd := flow.Reader{Source: src}
+	q := query()
+	q.Expanded = map[string]bool{OtherAS: true}
+	devices := func(q flow.Query) map[string]int {
+		list, err := rd.Devices(context.Background(), q, map[string]bool{OtherAS: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, d := range list {
+			out[d.Addr] = d.Addresses
+		}
+		return out
+	}
+
+	got := devices(q)
+	if len(got) != moreAS+2 || got["Net6 (AS64506)"] != 2 || got[otherProviders] != 4 || got[unknownAS] != 1 {
+		t.Errorf("opened: %d nodes, %v", len(got), got)
+	}
+	aggs, err := rd.Aggregate(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range aggs {
+		if n, ok := got[a.Dst.Addr]; a.Dst.Group == OtherAS && (!ok || n == 0) {
+			t.Errorf("edge to %q, which is no provider", a.Dst.Addr)
+		}
+	}
+
+	q.Search = "Net6 (AS64506)"
+	if got := devices(q); len(got) != 2 || got["203.0.6.1"] != 0 {
+		t.Errorf("search for a provider: %v", got)
+	}
+	if groups, _ := rd.GroupsWithDevice(context.Background(), q); len(groups) != 1 || groups[0] != OtherAS {
+		t.Errorf("search opens %v", groups)
+	}
+	q.Search, q.Addresses = "", true
+	if got := devices(q); len(got) != 2*(moreAS+2)+1 {
+		t.Errorf("by address: %d", len(got))
+	}
+}
+
+// recordSource is a flow.Source without names.
+type recordSource []flow.Record
+
+func (s recordSource) Records(_ context.Context, _ flow.Query, fn func(flow.Record)) error {
+	for _, r := range s {
+		fn(r)
+	}
+	return nil
+}
+func (recordSource) DeviceName(string) string { return "" }
+func (recordSource) Gateway(string) string    { return "" }

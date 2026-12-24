@@ -74,7 +74,9 @@ type Query struct {
 	// Toggled holds the site/role bubbles (cluster node ids) whose state
 	// differs from the default: outermost bubbles start collapsed, inner
 	// ones open; with a search or filter every bubble starts open.
-	Toggled   map[string]bool
+	Toggled map[string]bool
+	// Addresses keeps every address apart, also those End.Provider sums up.
+	Addresses bool
 	Search    string // IP, prefix, device or group name
 	Direction Direction
 	Port      uint16 // 0 = every port
@@ -128,6 +130,9 @@ type DeviceInfo struct {
 	Addr  string
 	Group string
 	Name  string // optional hostname, if the source knows one
+	// Addresses is how many addresses a provider stands for (End.Provider);
+	// 0 for a device.
+	Addresses int
 }
 
 // GroupInfo describes a group during the time window. Name, Role and Site

@@ -692,13 +692,13 @@
       if (n.expanded) return '▾ ' + n.label;
       return '▸ ' + n.label + (n.devices ? '  ·  ' + n.devices : '');
     }
-    return n.label;
+    return n.provider ? n.label + '  ·  ' + n.devices : n.label;
   }
 
   // data() merges, so a field left out keeps its previous value. Every field
   // is set explicitly.
   const NODE_DEFAULTS = {
-    parent: null, expanded: false, collapsed: false, auto: false, solo: false, devices: 0,
+    parent: null, expanded: false, collapsed: false, auto: false, solo: false, provider: false, devices: 0,
     role: '', ports: [], addr: '', peers: 0, bytesIn: 0, bytesOut: 0,
     scope: 'internal', ring: '', site: '', netRole: '', clusterKind: '',
   };
@@ -913,6 +913,7 @@
       if (d.devices) rows.push(['Devices', formatCount(d.devices)]);
     } else if (d.kind === 'device') {
       rows.push(['Group', escapeHTML(d.group)]);
+      if (d.provider) rows.push(['Addresses', formatCount(d.devices)]);
       if (d.addr && d.addr !== d.label) rows.push(['Address', escapeHTML(d.addr)]);
     }
     if (d.site) rows.push(['Site', escapeHTML(d.site)]);
@@ -935,6 +936,10 @@
     if (d.kind === 'cluster') {
       html += focusButton('Only ' + d.label, { q: d.label, dir: 'any' },
         'Filters on the attribute value; works when it also appears in a name');
+    } else if (d.provider) {
+      html += focusButton('Show its addresses', { q: d.addr, dir: 'any' });
+      html += focusButton('… as source', { q: d.addr, dir: 'src' });
+      html += focusButton('… as destination', { q: d.addr, dir: 'dst' });
     } else if (d.kind === 'device') {
       html += focusButton('Only this device', { q: d.addr, dir: 'any' });
       html += focusButton('… as source', { q: d.addr, dir: 'src' });
@@ -1103,7 +1108,7 @@
       items.push(SEP);
       items.push({ label: 'Copy group name', run: () => copyText(d.group) });
     } else {
-      items.push({ label: 'Only this device', run: () => applyFocus({ q: d.addr, dir: 'any' }) });
+      items.push({ label: d.provider ? 'Show its addresses' : 'Only this device', run: () => applyFocus({ q: d.addr, dir: 'any' }) });
       items.push({ label: 'Only as source', run: () => applyFocus({ q: d.addr, dir: 'src' }) });
       items.push({ label: 'Only as destination', run: () => applyFocus({ q: d.addr, dir: 'dst' }) });
       items.push(SEP);
@@ -1112,7 +1117,7 @@
         items.push({ label: 'Collapse ' + d.group, run: () => toggleGroup(d.group) });
       }
       items.push(SEP);
-      items.push({ label: 'Copy IP address', run: () => copyText(d.addr) });
+      items.push({ label: d.provider ? 'Copy name' : 'Copy IP address', run: () => copyText(d.addr) });
     }
     items.push({
       label: 'Show flows in the table',
@@ -1451,6 +1456,10 @@
   cy.on('dbltap', 'node[kind = "cluster"][!collapsed]', (ev) => toggleBubble(ev.target.id()));
 
   cy.on('dbltap', 'node[kind = "device"]', (ev) => {
+    if (ev.target.data('provider')) {
+      applyFocus({ q: ev.target.data('addr'), dir: 'any' });
+      return;
+    }
     const group = ev.target.data('group');
     if (!state.expanded.delete(group)) return;
     reload({ relayout: true });

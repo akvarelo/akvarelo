@@ -53,7 +53,7 @@ type record struct {
 	Proto                 string
 	SrcAS, DstAS          uint32
 	SrcASName, DstASName  string
-	SrcOther, DstOther    bool   // public end outside the largest AS: group OtherAS
+	SrcOther, DstOther    string // provider of a public end in the group OtherAS, "" elsewhere
 	Exporter              string // column ExporterName
 	Path                  string // netpath.Local, Core, Firewall, Internet; "" without config
 	Bytes, Packets, Flows uint64
@@ -62,9 +62,9 @@ type record struct {
 
 // flowRecord puts both ends into their groups.
 func (r record) flowRecord() flow.Record {
-	end := func(addr, net, role, site string, as uint32, asName string, other bool) flow.End {
+	end := func(addr, net, role, site string, as uint32, asName, other string) flow.End {
 		g := group(addr, net, as, asName, other)
-		return flow.End{Addr: addr, Group: g, Auto: net == "" && g == flow.AutoGroup(addr), Role: role, Site: site, AS: as}
+		return flow.End{Addr: addr, Group: g, Auto: net == "" && g == flow.AutoGroup(addr), Role: role, Site: site, AS: as, Provider: other}
 	}
 	return flow.Record{
 		Src:  end(r.Src, r.SrcNet, r.SrcRole, r.SrcSite, r.SrcAS, r.SrcASName, r.SrcOther),
@@ -76,14 +76,24 @@ func (r record) flowRecord() flow.Record {
 
 // OtherAS is the one node for public addresses outside the TopAS largest
 // autonomous systems of the window (and those without a known AS), so the
-// first view shows a handful of providers instead of thousands of /24s. A
-// filter (as:, addr:, ...) still reaches every single one.
+// first view shows a handful of providers instead of thousands of /24s.
+// Opened, it shows the providers (flow.End.Provider), and a search for one of
+// them its addresses. A filter (as:, addr:, ...) still reaches every one.
 const OtherAS = "AS*"
 
 // TopAS is how many autonomous systems keep a node of their own.
 const TopAS = 5
 
-// foldAS marks the public ends outside the TopAS largest AS by bytes.
+// Inside OtherAS the next moreAS systems are drawn one by one, the rest as
+// one node.
+const (
+	moreAS         = 40
+	otherProviders = "other providers"
+	unknownAS      = "unknown AS"
+)
+
+// foldAS puts the public ends outside the TopAS largest AS by bytes into
+// OtherAS, each with its provider.
 func foldAS(recs []record) {
 	public := func(addr, net string) bool {
 		return net == "" && flow.SpecialGroup(addr) == "" && !flow.IsInternal(addr)
@@ -107,35 +117,53 @@ func foldAS(recs []record) {
 		}
 		return ranked[i] < ranked[j]
 	})
-	top := map[uint32]bool{}
-	for _, as := range ranked[:min(TopAS, len(ranked))] {
-		top[as] = true
+	rank := make(map[uint32]int, len(ranked))
+	for i, as := range ranked {
+		rank[as] = i
+	}
+	other := func(addr, net string, as uint32, name string) string {
+		switch {
+		case !public(addr, net):
+			return ""
+		case as == 0:
+			return unknownAS
+		case rank[as] < TopAS:
+			return ""
+		case rank[as] < TopAS+moreAS:
+			return asLabel(as, name)
+		}
+		return otherProviders
 	}
 	for i := range recs {
 		r := &recs[i]
-		r.SrcOther = public(r.Src, r.SrcNet) && !top[r.SrcAS]
-		r.DstOther = public(r.Dst, r.DstNet) && !top[r.DstAS]
+		r.SrcOther = other(r.Src, r.SrcNet, r.SrcAS, r.SrcASName)
+		r.DstOther = other(r.Dst, r.DstNet, r.DstAS, r.DstASName)
 	}
+}
+
+// asLabel names an autonomous system.
+func asLabel(as uint32, name string) string {
+	if name != "" {
+		return fmt.Sprintf("%s (AS%d)", name, as)
+	}
+	return fmt.Sprintf("AS%d", as)
 }
 
 // group names the bubble an address belongs to: its network, a
 // special range, for public addresses the autonomous system (one node for a
 // whole provider or scanner instead of one per /24), else the /24.
-func group(addr, net string, as uint32, asName string, other bool) string {
+func group(addr, net string, as uint32, asName, other string) string {
 	if net != "" {
 		return net
 	}
 	if g := flow.SpecialGroup(addr); g != "" {
 		return g
 	}
-	if other {
+	if other != "" {
 		return OtherAS
 	}
 	if as != 0 && !flow.IsInternal(addr) {
-		if asName != "" {
-			return fmt.Sprintf("%s (AS%d)", asName, as)
-		}
-		return fmt.Sprintf("AS%d", as)
+		return asLabel(as, asName)
 	}
 	return flow.AutoGroup(addr)
 }

@@ -17,6 +17,9 @@ type End struct {
 	Role  string
 	Site  string
 	AS    uint32
+	// Provider stands in for the address when its group is opened, for groups
+	// with too many addresses to draw. Empty in every other group.
+	Provider string
 }
 
 // Record is one conversation, client to server on a server port, with both
@@ -59,7 +62,7 @@ func (rd Reader) scan(ctx context.Context, q Query, fn func(Record)) error {
 	}
 	needle := strings.ToLower(strings.TrimSpace(q.Search))
 	hit := func(e End) bool {
-		return rd.deviceMatches(e.Addr, needle) || strings.Contains(strings.ToLower(e.Group), needle)
+		return rd.endMatches(e, needle) || strings.Contains(strings.ToLower(e.Group), needle)
 	}
 	return rd.Source.Records(ctx, q, func(r Record) {
 		if q.Port != 0 && r.Port != q.Port {
@@ -82,6 +85,23 @@ func (rd Reader) scan(ctx context.Context, q Query, fn func(Record)) error {
 func (rd Reader) deviceMatches(addr, needle string) bool {
 	return strings.Contains(strings.ToLower(addr), needle) ||
 		strings.Contains(strings.ToLower(rd.Source.DeviceName(addr)), needle)
+}
+
+// endMatches is deviceMatches that also knows the provider of the address.
+func (rd Reader) endMatches(e End, needle string) bool {
+	return rd.deviceMatches(e.Addr, needle) || strings.Contains(strings.ToLower(e.Provider), needle)
+}
+
+// device is what an end is drawn as in an opened group: its address, or its
+// provider unless the search asks for exactly this end.
+func (rd Reader) device(e End, q Query) string {
+	if e.Provider == "" || q.Addresses {
+		return e.Addr
+	}
+	if needle := strings.ToLower(strings.TrimSpace(q.Search)); needle != "" && rd.endMatches(e, needle) {
+		return e.Addr
+	}
+	return e.Provider
 }
 
 // filterRow exposes one record to the advanced filter.
@@ -139,9 +159,9 @@ func (f filterRow) FilterNumber(field string) int64 {
 }
 
 // key resolves an end at the resolution the query asks for.
-func (e End) key(q Query) NodeKey {
+func (rd Reader) key(e End, q Query) NodeKey {
 	if q.IsExpanded(e.Group) {
-		return NodeKey{Kind: KindDevice, Group: e.Group, Addr: e.Addr}
+		return NodeKey{Kind: KindDevice, Group: e.Group, Addr: rd.device(e, q)}
 	}
 	return NodeKey{Kind: KindGroup, Group: e.Group}
 }
@@ -156,7 +176,7 @@ func (rd Reader) Aggregate(ctx context.Context, q Query) ([]Agg, error) {
 	}
 	acc := map[key]*Agg{}
 	err := rd.scan(ctx, q, func(r Record) {
-		src, dst := r.Src.key(q), r.Dst.key(q)
+		src, dst := rd.key(r.Src, q), rd.key(r.Dst, q)
 		k := key{src.ID(), dst.ID(), r.Port, r.Proto, r.Path}
 		a, ok := acc[k]
 		if !ok {
@@ -227,11 +247,24 @@ func (rd Reader) Groups(ctx context.Context, q Query) ([]GroupInfo, error) {
 // group and address.
 func (rd Reader) Devices(ctx context.Context, q Query, groups map[string]bool) ([]DeviceInfo, error) {
 	type key struct{ group, addr string }
-	seen := map[key]struct{}{}
+	seen := map[key]map[string]struct{}{} // the addresses behind a provider, nil for a device
 	note := func(e End) {
-		if groups[e.Group] {
-			seen[key{e.Group, e.Addr}] = struct{}{}
+		if !groups[e.Group] {
+			return
 		}
+		k := key{e.Group, rd.device(e, q)}
+		addrs, ok := seen[k]
+		if k.addr == e.Addr {
+			if !ok {
+				seen[k] = nil
+			}
+			return
+		}
+		if !ok {
+			addrs = map[string]struct{}{}
+			seen[k] = addrs
+		}
+		addrs[e.Addr] = struct{}{}
 	}
 	if err := rd.scan(ctx, q, func(r Record) {
 		note(r.Src)
@@ -240,8 +273,12 @@ func (rd Reader) Devices(ctx context.Context, q Query, groups map[string]bool) (
 		return nil, err
 	}
 	out := make([]DeviceInfo, 0, len(seen))
-	for k := range seen {
-		out = append(out, DeviceInfo{Addr: k.addr, Group: k.group, Name: rd.Source.DeviceName(k.addr)})
+	for k, addrs := range seen {
+		d := DeviceInfo{Addr: k.addr, Group: k.group, Addresses: len(addrs)}
+		if addrs == nil {
+			d.Name = rd.Source.DeviceName(k.addr)
+		}
+		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Group != out[j].Group {
@@ -269,7 +306,7 @@ func (rd Reader) ServicePeers(ctx context.Context, q Query) ([]PeerCount, error)
 		if !q.IsExpanded(r.Dst.Group) {
 			return
 		}
-		k := key{r.Dst.Addr, r.Port, r.Proto}
+		k := key{rd.device(r.Dst, q), r.Port, r.Proto}
 		if acc[k] == nil {
 			acc[k] = map[string]struct{}{}
 		}
@@ -302,7 +339,7 @@ func (rd Reader) GroupsWithDevice(ctx context.Context, q Query) ([]string, error
 	q.Direction = DirAny
 	seen := map[string]struct{}{}
 	note := func(e End) {
-		if rd.deviceMatches(e.Addr, needle) {
+		if rd.endMatches(e, needle) {
 			seen[e.Group] = struct{}{}
 		}
 	}

@@ -173,8 +173,9 @@ flowchart TB
 * **Public addresses** are grouped by autonomous system (AS number and name
   from the flows, or from the `asn_prefixes` / `asns` dictionaries). The five
   largest AS of the window by bytes keep a node each; all others, and public
-  addresses without a known AS, share the node `AS*`. Filters (`as:`,
-  `addr:`, ...) still reach every one of them.
+  addresses without a known AS, share the node `AS*`. Opened, it shows the 40 largest of them and
+  one node for the rest; a double click on a provider shows its addresses.
+  Filters (`as:`, `addr:`, ...) still reach every one of them.
 * **A subnet with a single active device** is drawn as that device. A group
   with one member is not a group.
 * **Rings** put private address space inside and everything else on an
