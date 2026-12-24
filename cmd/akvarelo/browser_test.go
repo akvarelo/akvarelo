@@ -23,7 +23,7 @@ func TestPages(t *testing.T) {
 	p.Click("#btn-new") // a new diagram
 	p.Wait("document.querySelector('#tabs .dg-tab')")
 
-	// a device on it, then its address: on screen and in the Mermaid text
+	// a device on it, with its address and network: on screen and as Mermaid
 	p.Wait("document.querySelectorAll('#objects option').length > 5")
 	p.Eval(`(() => {
 		const dev = [...document.querySelectorAll('#objects option')].find((o) => /^[a-z][^·]* · \d+\.\d+\.\d+\.\d+( ·|$)/i.test(o.label));
@@ -32,12 +32,12 @@ func TestPages(t *testing.T) {
 		i.dispatchEvent(new Event('change'));
 	})()`, nil)
 	p.Wait("dg.cy().nodes('.member').length == 1")
-	p.Wait("!dg.cy().nodes('.member')[0].data('shown').includes('\\n')")
-	p.Click("#f-ips")
-	p.Wait("/\\n\\d+\\.\\d+\\.\\d+\\.\\d+$/.test(dg.cy().nodes('.member')[0].data('shown'))")
+	p.Wait("/^.+\\n\\d+\\.\\d+\\.\\d+\\.\\d+\\n.+$/.test(dg.cy().nodes('.member')[0].data('shown'))")
 	p.Click("#btn-mermaid")
-	p.Wait("/<br>\\d+\\.\\d+\\.\\d+\\.\\d+\"/.test(document.getElementById('mm-text').value) && document.querySelector('#mm-out svg')")
+	p.Wait("/subgraph .*\\n.*<br>\\d+\\.\\d+\\.\\d+\\.\\d+\"/.test(document.getElementById('mm-text').value) && document.querySelector('#mm-out svg')")
 	p.Click("#mm-ips")
-	p.Wait("!document.getElementById('mm-text').value.includes('<br>')")
+	p.Click("#mm-nets")
+	p.Wait("!/<br>|subgraph/.test(document.getElementById('mm-text').value)")
+	p.Wait("!dg.cy().nodes('.member')[0].data('shown').includes('\\n')")
 	p.NoErrors()
 }

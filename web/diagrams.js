@@ -467,10 +467,17 @@
 
   /* ---------- rendering ---------- */
 
-  // showIPs writes the address below a device's name, on screen and in the
-  // exports. Networks and objects stand for many addresses and stay as they are.
-  let showIPs = localStorage.getItem('akvarelo:dg-ips') === 'true';
-  const nodeText = (n) => (showIPs && n.addr && n.addr !== n.label ? `${n.label}\n${n.addr}` : n.label);
+  // What is written below a device's name, on screen and in the exports: its
+  // address and the network it is in. Networks and objects stand for many
+  // devices and stay as they are.
+  const shows = {
+    ips: localStorage.getItem('akvarelo:dg-ips') !== 'false',
+    nets: localStorage.getItem('akvarelo:dg-nets') !== 'false',
+  };
+  // netOf is the network to name at a device: none inside that network's box.
+  const netOf = (n) => (shows.nets && n.addr && n.group && view.nodes.get(n.parent)?.group !== n.group ? n.group : '');
+  const nodeText = (n, net = netOf(n)) =>
+    [n.label, shows.ips && n.addr !== n.label && n.addr, net].filter(Boolean).join('\n');
 
   const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   let cy = null;
@@ -483,9 +490,9 @@
     return [
       { selector: 'node', style: {
         label: 'data(shown)', 'text-valign': 'center', 'text-halign': 'center', 'font-size': 12,
-        color: css('--fg'), shape: 'round-rectangle', 'text-wrap': 'wrap', 'text-max-width': 150,
-        width: (n) => Math.min(170, Math.max(64, Math.max(...lines(n).map((l) => l.length)) * 7.2 + 22)),
-        height: (n) => (lines(n).length > 1 ? 46 : 34),
+        color: css('--fg'), shape: 'round-rectangle', 'text-wrap': 'wrap', 'text-max-width': 200,
+        width: (n) => Math.min(210, Math.max(64, Math.max(...lines(n).map((l) => l.length)) * 7.2 + 22)),
+        height: (n) => 22 + 12 * lines(n).length,
         'background-color': css('--group-fill'), 'border-width': 2, 'border-color': css('--accent'),
       } },
       { selector: 'node[?group][!addr]', style: { 'border-width': 3, 'font-weight': 600 } },
@@ -1188,15 +1195,26 @@
     const q = (s) => String(s).replace(/"/g, '#quot;');
     const out = [`---\ntitle: ${q(tab().name)}\n---`, 'flowchart LR'];
     const nodes = [...view.nodes.values()].filter((x) => x.kind === 'member');
-    const box = (n, pad) => out.push(`${pad}${id(n.id)}["${q(nodeText(n)).replace(/\n/g, '<br>')}"]`);
-    for (const n of nodes) {
-      const inner = nodes.filter((x) => x.parent === n.id);
-      if (n.parent) continue;
-      if (!inner.length) { box(n, '  '); continue; }
-      out.push(`  subgraph ${id(n.id)}["${q(n.label)}"]`);
-      for (const x of inner) box(x, '    ');
+    const box = (n, pad, net) => out.push(`${pad}${id(n.id)}["${q(nodeText(n, net)).replace(/\n/g, '<br>')}"]`);
+    const frame = (key, label, inner) => {
+      out.push(`  subgraph ${id(key)}["${q(label)}"]`);
+      for (const x of inner) box(x, '    ', x.parent ? netOf(x) : '');
       out.push('  end');
+    };
+    // A network is a frame around its devices, together with those of the
+    // same network that were added one by one.
+    const single = new Map(); // network -> devices without a box
+    for (const n of nodes) if (!n.parent && netOf(n)) single.set(n.group, [...(single.get(n.group) || []), n]);
+    for (const n of nodes) {
+      if (n.parent) continue;
+      const inner = nodes.filter((x) => x.parent === n.id);
+      const net = n.addr ? netOf(n) : inner.length && !n.obj ? n.group : '';
+      const more = single.get(net) || [];
+      if (net && !n.addr) { frame(n.id, n.label, [...inner, ...more]); single.delete(net); }
+      else if (inner.length) frame(n.id, n.label, inner);
+      else if (!net) box(n, '  ');
     }
+    for (const [net, list] of single) frame('net:' + net, net, list);
     for (const e of exportedEdges()) {
       out.push(`  ${id(e.source)} -->|"${q(exportLabel(e).replace(/\n/g, '<br>'))}"| ${id(e.target)}`);
     }
@@ -1543,14 +1561,18 @@
     api('GET', 'api/services').then((list) => {
       $('services').innerHTML = list.map((x) => `<option value="${esc(x.name)}" label="${esc(x.name)} · ${x.port}">`).join('');
     }).catch(() => {});
-    for (const box of [$('f-ips'), $('mm-ips')]) {
-      box.checked = showIPs;
-      box.addEventListener('change', () => {
-        showIPs = $('f-ips').checked = $('mm-ips').checked = box.checked;
-        localStorage.setItem('akvarelo:dg-ips', String(showIPs));
-        render();
-        if ($('mm').open) previewMermaid();
-      });
+    for (const what of ['ips', 'nets']) {
+      const boxes = [$('f-' + what), $('mm-' + what)];
+      for (const box of boxes) {
+        box.checked = shows[what];
+        box.addEventListener('change', () => {
+          shows[what] = box.checked;
+          for (const x of boxes) x.checked = box.checked;
+          localStorage.setItem('akvarelo:dg-' + what, String(box.checked));
+          render();
+          if ($('mm').open) previewMermaid();
+        });
+      }
     }
     $('btn-mermaid').addEventListener('click', previewMermaid);
     $('mm-copy').addEventListener('click', copyMermaid);

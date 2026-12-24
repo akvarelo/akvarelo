@@ -278,6 +278,7 @@
           <button type="button" id="dg-btn-fit">Fit</button>
           <button type="button" id="btn-layout">Re-layout</button>
           <label class="check" title="Write the IP address below the name of a device, also in the Mermaid and Excalidraw exports"><input type="checkbox" id="f-ips"> IPs</label>
+          <label class="check" title="Write the network of a device below its name; in Mermaid it is a frame around its devices"><input type="checkbox" id="f-nets"> Networks</label>
           <button type="button" id="btn-mermaid" title="Preview and copy as Mermaid text: the members and the ports picked, no neighbours">Mermaid</button>
           <button type="button" id="btn-excalidraw" title="Download as .excalidraw file: the members and the ports picked, no neighbours">Excalidraw ↓</button>
           <button type="button" id="btn-export" title="Download this diagram with its objects, for import elsewhere">Export ↓</button>
@@ -308,7 +309,7 @@
 </div>
 
 <dialog class="mm" id="mm">
-  <header><b id="mm-title"></b><label class="check"><input type="checkbox" id="mm-ips"> IP addresses</label><button type="button" class="primary" id="mm-copy">Copy text</button><button type="button" id="mm-close">Close</button></header>
+  <header><b id="mm-title"></b><label class="check"><input type="checkbox" id="mm-ips"> IP addresses</label><label class="check"><input type="checkbox" id="mm-nets"> Networks</label><button type="button" class="primary" id="mm-copy">Copy text</button><button type="button" id="mm-close">Close</button></header>
   <p class="muted" id="mm-note">No ports picked yet, so there are no arrows. Click a connection and save its ports.</p>
   <div class="mm-out" id="mm-out"></div>
   <textarea id="mm-text" rows="8" readonly spellcheck="false"></textarea>
