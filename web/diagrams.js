@@ -467,17 +467,25 @@
 
   /* ---------- rendering ---------- */
 
+  // showIPs writes the address below a device's name, on screen and in the
+  // exports. Networks and objects stand for many addresses and stay as they are.
+  let showIPs = localStorage.getItem('akvarelo:dg-ips') === 'true';
+  const nodeText = (n) => (showIPs && n.addr && n.addr !== n.label ? `${n.label}\n${n.addr}` : n.label);
+
   const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   let cy = null;
   let view = null;
   let selected = null;
 
+  const lines = (n) => String(n.data('shown') ?? n.data('label')).split('\n');
+
   function style() {
     return [
       { selector: 'node', style: {
-        label: 'data(label)', 'text-valign': 'center', 'text-halign': 'center', 'font-size': 12,
+        label: 'data(shown)', 'text-valign': 'center', 'text-halign': 'center', 'font-size': 12,
         color: css('--fg'), shape: 'round-rectangle', 'text-wrap': 'wrap', 'text-max-width': 150,
-        width: (n) => Math.min(170, Math.max(64, String(n.data('label')).length * 7.2 + 22)), height: 34,
+        width: (n) => Math.min(170, Math.max(64, Math.max(...lines(n).map((l) => l.length)) * 7.2 + 22)),
+        height: (n) => (lines(n).length > 1 ? 46 : 34),
         'background-color': css('--group-fill'), 'border-width': 2, 'border-color': css('--accent'),
       } },
       { selector: 'node[?group][!addr]', style: { 'border-width': 3, 'font-weight': 600 } },
@@ -581,7 +589,7 @@
     document.querySelector('.dg-help .path-legend').hidden = ![...view.edges.values()].some((e) => e.paths.size);
     const nodes = [...view.nodes.values()].sort((a, b) => (a.parent ? 1 : 0) - (b.parent ? 1 : 0));
     cy.add(nodes.map((n) => ({
-      data: n,
+      data: { ...n, shown: nodeText(n) },
       classes: n.kind + (n.kind === 'member' && n.internal === false ? ' ext' : ''),
       position: t.pos[n.id] ? { ...t.pos[n.id] } : undefined,
     })));
@@ -1180,7 +1188,7 @@
     const q = (s) => String(s).replace(/"/g, '#quot;');
     const out = [`---\ntitle: ${q(tab().name)}\n---`, 'flowchart LR'];
     const nodes = [...view.nodes.values()].filter((x) => x.kind === 'member');
-    const box = (n, pad) => out.push(`${pad}${id(n.id)}["${q(n.label)}"]`);
+    const box = (n, pad) => out.push(`${pad}${id(n.id)}["${q(nodeText(n)).replace(/\n/g, '<br>')}"]`);
     for (const n of nodes) {
       const inner = nodes.filter((x) => x.parent === n.id);
       if (n.parent) continue;
@@ -1267,7 +1275,7 @@
       });
       els.push(r);
       box.set(x.id(), r);
-      const label = String(x.data('label'));
+      const label = String(x.data('shown'));
       if (x.isParent()) {
         els.push(text(label, bb.x1 + 8, bb.y1 + 4, label.length * 8, 18, { textAlign: 'left', verticalAlign: 'top' }));
       } else {
@@ -1535,6 +1543,15 @@
     api('GET', 'api/services').then((list) => {
       $('services').innerHTML = list.map((x) => `<option value="${esc(x.name)}" label="${esc(x.name)} · ${x.port}">`).join('');
     }).catch(() => {});
+    for (const box of [$('f-ips'), $('mm-ips')]) {
+      box.checked = showIPs;
+      box.addEventListener('change', () => {
+        showIPs = $('f-ips').checked = $('mm-ips').checked = box.checked;
+        localStorage.setItem('akvarelo:dg-ips', String(showIPs));
+        render();
+        if ($('mm').open) previewMermaid();
+      });
+    }
     $('btn-mermaid').addEventListener('click', previewMermaid);
     $('mm-copy').addEventListener('click', copyMermaid);
     $('mm-close').addEventListener('click', () => $('mm').close());

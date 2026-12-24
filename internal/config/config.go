@@ -125,7 +125,7 @@ func Default() Config {
 		},
 		Graph: GraphConfig{
 			DefaultWindow: time.Hour,
-			MaxWindow:     7 * 24 * time.Hour,
+			MaxWindow:     14 * 24 * time.Hour,
 			MaxEdges:      1500,
 			MaxNodes:      800,
 			MaxRows:       5000,

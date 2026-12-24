@@ -256,7 +256,7 @@ clickhouse:
   username: "akvarelo"
 graph:
   default_window: 1h
-  max_window: 168h
+  max_window: 336h
   rings: scope         # scope | off
   clusters: site       # site | role | site-role | none
   role_min_peers: 3
@@ -285,7 +285,7 @@ services:
 | `GET`, `PUT /api/state` | whole state, for backup and restore |
 | `GET /api/health` | status, mode, version |
 
-Common parameters: `window` (`15m` … `168h`) or explicit `from`/`to`, `q`,
+Common parameters: `window` (`15m` … `336h`) or explicit `from`/`to`, `q`,
 `dir` (`any`/`src`/`dst`), `port`, `filter`, `expanded`, `rings`, `cluster`.
 The flow table adds `by` (`device`/`group`/`view`), `limit` and, for CSV,
 `cols`.
