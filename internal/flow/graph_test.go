@@ -2,6 +2,7 @@ package flow
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -501,5 +502,28 @@ func TestProviderIsNeverSolo(t *testing.T) {
 	})
 	if err != nil || len(solo) != 2 || solo["Example Transit (AS64500)"] {
 		t.Errorf("solo %v, %v", solo, err)
+	}
+}
+
+// The limits count what is drawn, and the smallest go first.
+func TestLimit(t *testing.T) {
+	nodes := []Node{{ID: "site"}, {ID: "a", Parent: "site"}, {ID: "b"}, {ID: "c"}, {ID: "z"}}
+	edges := []Edge{{Source: "a", Target: "b", Bytes: 1}, {Source: "a", Target: "c", Bytes: 5}, {Source: "a", Target: "z", Bytes: 9}}
+	ids := func(b Builder) string {
+		n, e, cut := b.limit(nodes, append([]Edge(nil), edges...))
+		out := fmt.Sprintf("%v %d", cut, len(e))
+		for _, x := range n {
+			out += " " + x.ID
+		}
+		return out
+	}
+	for want, b := range map[string]Builder{
+		"false 3 site a b c z": {MaxNodes: 5, MaxEdges: 3},
+		"true 2 site a c z":    {MaxNodes: 3},
+		"true 1 site a z":      {MaxEdges: 1},
+	} {
+		if got := ids(b); got != want {
+			t.Errorf("%d nodes, %d edges: %q, want %q", b.MaxNodes, b.MaxEdges, got, want)
+		}
 	}
 }

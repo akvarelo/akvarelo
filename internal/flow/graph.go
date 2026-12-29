@@ -3,6 +3,8 @@ package flow
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -302,22 +304,14 @@ func (b Builder) Build(ctx context.Context, store Store, q Query, rings, cluster
 		}
 		return g.Edges[i].ID < g.Edges[j].ID
 	})
-	if b.MaxEdges > 0 && len(g.Edges) > b.MaxEdges {
-		g.Edges = g.Edges[:b.MaxEdges]
-		g.Meta.Truncated = true
-	}
 
 	rollUpChildren(nodes)
 
 	g.Nodes = nodes.sorted()
 	g.Nodes = keepReferenced(g.Nodes, g.Edges)
-	if b.MaxNodes > 0 && len(g.Nodes) > b.MaxNodes {
-		g.Nodes = g.Nodes[:b.MaxNodes]
-		g.Meta.Truncated = true
-	}
-
 	g.Nodes = applyClusters(g.Nodes, cluster)
 	g.Nodes, g.Edges = collapseClusters(g.Nodes, g.Edges, q, b)
+	g.Nodes, g.Edges, g.Meta.Truncated = b.limit(g.Nodes, g.Edges)
 	g.Meta.Rings = assignRings(g.Nodes, rings)
 	sort.Strings(g.Meta.Groups)
 	sort.Strings(g.Meta.Expandable)
@@ -755,7 +749,62 @@ func (s *nodeSet) sorted() []Node {
 	return out
 }
 
-// keepReferenced drops devices whose edges fell victim to truncation, and
+// limit cuts the graph as it is drawn to MaxEdges and MaxNodes; the smallest
+// by bytes go first. Hulls around a remaining node stay.
+func (b Builder) limit(nodes []Node, edges []Edge) ([]Node, []Edge, bool) {
+	manyEdges := b.MaxEdges > 0 && len(edges) > b.MaxEdges
+	manyNodes := b.MaxNodes > 0 && len(nodes) > b.MaxNodes
+	if !manyEdges && !manyNodes {
+		return nodes, edges, false
+	}
+	sort.SliceStable(edges, func(i, j int) bool { return edges[i].Bytes > edges[j].Bytes })
+	if manyEdges {
+		edges = edges[:b.MaxEdges]
+	}
+	if manyNodes {
+		bytes := map[string]uint64{}
+		for _, e := range edges {
+			bytes[e.Source] += e.Bytes
+			bytes[e.Target] += e.Bytes
+		}
+		ids := slices.Sorted(maps.Keys(bytes))
+		sort.SliceStable(ids, func(i, j int) bool { return bytes[ids[i]] > bytes[ids[j]] })
+		for _, id := range ids[min(b.MaxNodes, len(ids)):] {
+			delete(bytes, id)
+		}
+		kept := make([]Edge, 0, len(edges))
+		for _, e := range edges {
+			_, src := bytes[e.Source]
+			_, dst := bytes[e.Target]
+			if src && dst {
+				kept = append(kept, e)
+			}
+		}
+		edges = kept
+	}
+
+	parent := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		parent[n.ID] = n.Parent
+	}
+	keep := map[string]bool{}
+	for _, e := range edges {
+		for _, id := range []string{e.Source, e.Target} {
+			for ; id != "" && !keep[id]; id = parent[id] {
+				keep[id] = true
+			}
+		}
+	}
+	out := make([]Node, 0, len(keep))
+	for _, n := range nodes {
+		if keep[n.ID] {
+			out = append(out, n)
+		}
+	}
+	return out, edges, true
+}
+
+// keepReferenced drops devices without an edge, and
 // parent nodes that would end up empty.
 func keepReferenced(nodes []Node, edges []Edge) []Node {
 	used := map[string]struct{}{}
