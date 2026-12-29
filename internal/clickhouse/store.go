@@ -53,7 +53,6 @@ type record struct {
 	Proto                 string
 	SrcAS, DstAS          uint32
 	SrcASName, DstASName  string
-	SrcOther, DstOther    string // provider of a public end in the group OtherAS, "" elsewhere
 	Exporter              string // column ExporterName
 	Path                  string // netpath.Local, Core, Firewall, Internet; "" without config
 	Bytes, Packets, Flows uint64
@@ -62,87 +61,26 @@ type record struct {
 
 // flowRecord puts both ends into their groups.
 func (r record) flowRecord() flow.Record {
-	end := func(addr, net, role, site string, as uint32, asName, other string) flow.End {
-		g := group(addr, net, as, asName, other)
-		return flow.End{Addr: addr, Group: g, Auto: net == "" && g == flow.AutoGroup(addr), Role: role, Site: site, AS: as, Provider: other}
+	end := func(addr, net, role, site string, as uint32, asName string) flow.End {
+		g := group(addr, net, as, asName)
+		return flow.End{Addr: addr, Group: g, Auto: net == "" && g == flow.AutoGroup(addr), Role: role, Site: site, AS: as}
 	}
 	return flow.Record{
-		Src:  end(r.Src, r.SrcNet, r.SrcRole, r.SrcSite, r.SrcAS, r.SrcASName, r.SrcOther),
-		Dst:  end(r.Dst, r.DstNet, r.DstRole, r.DstSite, r.DstAS, r.DstASName, r.DstOther),
+		Src:  end(r.Src, r.SrcNet, r.SrcRole, r.SrcSite, r.SrcAS, r.SrcASName),
+		Dst:  end(r.Dst, r.DstNet, r.DstRole, r.DstSite, r.DstAS, r.DstASName),
 		Port: r.Port, Proto: r.Proto, Path: r.Path, Exporter: r.Exporter,
 		Bytes: r.Bytes, Packets: r.Packets, Flows: r.Flows, First: r.First, Last: r.Last,
 	}
 }
 
-// OtherAS is the one node for public addresses outside the TopAS largest
-// autonomous systems of the window (and those without a known AS), so the
-// first view shows a handful of providers instead of thousands of /24s.
-// Opened, it shows the providers (flow.End.Provider), and a search for one of
-// them its addresses. A filter (as:, addr:, ...) still reaches every one.
-const OtherAS = "AS*"
-
-// TopAS is how many autonomous systems keep a node of their own.
-const TopAS = 5
-
-// Inside OtherAS the next moreAS systems are drawn one by one, the rest as
-// one node.
-const (
-	moreAS         = 40
-	otherProviders = "other providers"
-	unknownAS      = "unknown AS"
-)
-
-// foldAS puts the public ends outside the TopAS largest AS by bytes into
-// OtherAS, each with its provider.
-func foldAS(recs []record) {
-	public := func(addr, net string) bool {
-		return net == "" && flow.SpecialGroup(addr) == "" && !flow.IsInternal(addr)
-	}
-	bytes := map[uint32]uint64{}
-	for _, r := range recs {
-		if r.SrcAS != 0 && public(r.Src, r.SrcNet) {
-			bytes[r.SrcAS] += r.Bytes
-		}
-		if r.DstAS != 0 && public(r.Dst, r.DstNet) {
-			bytes[r.DstAS] += r.Bytes
-		}
-	}
-	ranked := make([]uint32, 0, len(bytes))
-	for as := range bytes {
-		ranked = append(ranked, as)
-	}
-	sort.Slice(ranked, func(i, j int) bool {
-		if bytes[ranked[i]] != bytes[ranked[j]] {
-			return bytes[ranked[i]] > bytes[ranked[j]]
-		}
-		return ranked[i] < ranked[j]
-	})
-	rank := make(map[uint32]int, len(ranked))
-	for i, as := range ranked {
-		rank[as] = i
-	}
-	other := func(addr, net string, as uint32, name string) string {
-		switch {
-		case !public(addr, net):
-			return ""
-		case as == 0:
-			return unknownAS
-		case rank[as] < TopAS:
-			return ""
-		case rank[as] < TopAS+moreAS:
-			return asLabel(as, name)
-		}
-		return otherProviders
-	}
-	for i := range recs {
-		r := &recs[i]
-		r.SrcOther = other(r.Src, r.SrcNet, r.SrcAS, r.SrcASName)
-		r.DstOther = other(r.Dst, r.DstNet, r.DstAS, r.DstASName)
-	}
-}
+// unknownAS groups the public addresses without a known AS.
+const unknownAS = "unknown AS"
 
 // asLabel names an autonomous system.
 func asLabel(as uint32, name string) string {
+	if as == 0 {
+		return unknownAS
+	}
 	if name != "" {
 		return fmt.Sprintf("%s (AS%d)", name, as)
 	}
@@ -151,18 +89,16 @@ func asLabel(as uint32, name string) string {
 
 // group names the bubble an address belongs to: its network, a
 // special range, for public addresses the autonomous system (one node for a
-// whole provider or scanner instead of one per /24), else the /24.
-func group(addr, net string, as uint32, asName, other string) string {
+// whole provider or scanner instead of one per /24, and one for all addresses
+// without a known AS), else the /24.
+func group(addr, net string, as uint32, asName string) string {
 	if net != "" {
 		return net
 	}
 	if g := flow.SpecialGroup(addr); g != "" {
 		return g
 	}
-	if other != "" {
-		return OtherAS
-	}
-	if as != 0 && !flow.IsInternal(addr) {
+	if !flow.IsInternal(addr) {
 		return asLabel(as, asName)
 	}
 	return flow.AutoGroup(addr)
@@ -559,7 +495,6 @@ func (s *Store) load(ctx context.Context, from, to time.Time, pre string, prePar
 		return nil, err
 	}
 	recs = s.applyNetworks(recs)
-	foldAS(recs)
 	out := make([]flow.Record, len(recs))
 	for i, r := range recs {
 		out[i] = r.flowRecord()

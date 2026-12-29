@@ -171,13 +171,15 @@ flowchart TB
   `gateway` of the network list; without any, lines stay uncoloured and the
   filter does not offer `Path`.
 * **Public addresses** are grouped by autonomous system (AS number and name
-  from the flows, or from the `asn_prefixes` / `asns` dictionaries). The five
-  largest AS of the window by bytes keep a node each; all others, and public
-  addresses without a known AS, share the node `AS*`. Opened, it shows the 40 largest of them and
-  one node for the rest; a double click on a provider shows its addresses.
-  Filters (`as:`, `addr:`, ...) still reach every one of them.
+  from the flows, or from the `asn_prefixes` / `asns` dictionaries). Every AS is one node,
+  the largest by bytes closest to the networks; addresses without a known AS
+  share the node `unknown AS`. A click opens a node into its addresses.
+* **One connection**: a click on a line fades everything else, and the flow
+  table shows only its flows. "Show flows in the table" in the context menu
+  does the same for a node, and opens the table.
 * **A subnet with a single active device** is drawn as that device. A group
-  with one member is not a group.
+  with one member is not a group. Providers are the exception, their name says
+  more than the address.
 * **Rings** put private address space inside and everything else on an
   `Internet` ring outside.
 * **Bubbles** group networks inside the internal ring by the `site` and

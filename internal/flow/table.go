@@ -71,7 +71,6 @@ func (b Builder) Table(ctx context.Context, store Store, q Query, mode string, l
 	case ByView:
 		// leave it as the graph currently stands
 	default: // ByDevice
-		eff.Addresses = true
 		eff.Expanded = make(map[string]bool, len(groups))
 		for _, gi := range groups {
 			eff.Expanded[gi.Name] = true

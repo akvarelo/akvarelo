@@ -2,7 +2,6 @@ package clickhouse
 
 import (
 	"context"
-	"fmt"
 	"github.com/akvarelo/akvarelo/internal/networks"
 	"io"
 	"net/http"
@@ -87,16 +86,16 @@ func TestSpecialGroups(t *testing.T) {
 		"ff02::1:2":          "Multicast",
 		"239.255.255.250":    "Multicast",
 		"::ffff:224.0.0.251": "Multicast",
-		"203.0.113.8":        "203.0.113.0/24",
+		"203.0.113.8":        unknownAS,
 	} {
-		if got := group(addr, "", 0, "", ""); got != want {
+		if got := group(addr, "", 0, ""); got != want {
 			t.Errorf("group(%q) = %q, want %q", addr, got, want)
 		}
-		if want != "203.0.113.0/24" && !flow.IsInternal(addr) {
+		if want != unknownAS && !flow.IsInternal(addr) {
 			t.Errorf("%s should count as internal", addr)
 		}
 	}
-	if group("239.255.255.250", "SSDP", 0, "", "") != "SSDP" {
+	if group("239.255.255.250", "SSDP", 0, "") != "SSDP" {
 		t.Error("an Akvorado network name wins over the special group")
 	}
 	for _, tc := range []struct {
@@ -108,9 +107,9 @@ func TestSpecialGroups(t *testing.T) {
 		{"192.0.2.31", 64500, "Example Transit", "Example Transit (AS64500)"},
 		{"192.0.2.31", 64500, "", "AS64500"},
 		{"10.0.0.1", 65000, "Private", "10.0.0.0/24"}, // internal stays per /24
-		{"203.0.113.8", 0, "", "203.0.113.0/24"},
+		{"203.0.113.8", 0, "", unknownAS},
 	} {
-		if got := group(tc.addr, "", tc.as, tc.name, ""); got != tc.want {
+		if got := group(tc.addr, "", tc.as, tc.name); got != tc.want {
 			t.Errorf("group(%s, AS%d %q) = %q, want %q", tc.addr, tc.as, tc.name, got, tc.want)
 		}
 	}
@@ -148,8 +147,8 @@ func TestAggregateGroupsAndCache(t *testing.T) {
 	if top.Src.Group != "Clients" || top.Dst.Group != "Server" || top.Port != 445 || top.Proto != "tcp" || top.Bytes != 10000 || top.Flows != 4 {
 		t.Errorf("top edge: %+v", top)
 	}
-	// A public address without AS joins the other providers.
-	if aggs[1].Dst.Group != OtherAS {
+	// Public addresses without a known AS share a node.
+	if aggs[1].Dst.Group != unknownAS {
 		t.Errorf("auto group: %+v", aggs[1])
 	}
 
@@ -164,8 +163,8 @@ func TestAggregateGroupsAndCache(t *testing.T) {
 	if g := byName["Clients"]; g.Devices != 2 || g.Role != "clients" || g.Site != "HQ" || !g.Private || g.Auto {
 		t.Errorf("Clients: %+v", g)
 	}
-	if g := byName[OtherAS]; g.Private {
-		t.Errorf("%s: %+v", OtherAS, g)
+	if g := byName[unknownAS]; g.Private {
+		t.Errorf("%s: %+v", unknownAS, g)
 	}
 	if f.queries != 1 {
 		t.Errorf("second call should hit the cache, queries=%d", f.queries)
@@ -403,98 +402,3 @@ func TestApplyNetworks(t *testing.T) {
 		t.Errorf("fallback to Akvorado's name: got %q", recs[2].SrcNet)
 	}
 }
-
-func TestFoldAS(t *testing.T) {
-	var recs []record
-	// seven providers, AS 64501 the largest; a public address without AS;
-	// an internal client
-	for i := 1; i <= 7; i++ {
-		recs = append(recs, record{Src: "10.0.0.1", Dst: fmt.Sprintf("203.0.113.%d", i),
-			DstAS: uint32(64500 + i), DstASName: fmt.Sprintf("Net%d", i), Bytes: uint64(1000 - i)})
-	}
-	recs = append(recs, record{Src: "10.0.0.1", Dst: "198.51.100.7", Bytes: 5000})
-	foldAS(recs)
-	var got []string
-	for _, r := range recs {
-		got = append(got, r.flowRecord().Dst.Group)
-	}
-	want := []string{"Net1 (AS64501)", "Net2 (AS64502)", "Net3 (AS64503)", "Net4 (AS64504)", "Net5 (AS64505)", OtherAS, OtherAS, OtherAS}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("groups %v\nwant   %v", got, want)
-	}
-	if g := recs[0].flowRecord().Src.Group; g == OtherAS {
-		t.Errorf("internal client folded: %s", g)
-	}
-}
-
-// An opened AS* shows providers; a search for one of them its addresses, and
-// the device table always addresses.
-func TestOtherASProviders(t *testing.T) {
-	var recs []record
-	for i := 1; i <= TopAS+moreAS+2; i++ {
-		for host := 1; host <= 2; host++ {
-			recs = append(recs, record{Src: "10.0.0.1", SrcNet: "Clients", Dst: fmt.Sprintf("203.0.%d.%d", i, host), Port: 443, Proto: "tcp",
-				DstAS: uint32(64500 + i), DstASName: fmt.Sprintf("Net%d", i), Bytes: uint64(1000 - i), Flows: 1})
-		}
-	}
-	recs = append(recs, record{Src: "10.0.0.1", SrcNet: "Clients", Dst: "198.51.100.7", Port: 443, Proto: "tcp", Bytes: 5, Flows: 1})
-	foldAS(recs)
-	src := recordSource{}
-	for _, r := range recs {
-		src = append(src, r.flowRecord())
-	}
-	rd := flow.Reader{Source: src}
-	q := query()
-	q.Expanded = map[string]bool{OtherAS: true}
-	devices := func(q flow.Query) map[string]int {
-		list, err := rd.Devices(context.Background(), q, map[string]bool{OtherAS: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := map[string]int{}
-		for _, d := range list {
-			out[d.Addr] = d.Addresses
-		}
-		return out
-	}
-
-	got := devices(q)
-	if len(got) != moreAS+2 || got["Net6 (AS64506)"] != 2 || got[otherProviders] != 4 || got[unknownAS] != 1 {
-		t.Errorf("opened: %d nodes, %v", len(got), got)
-	}
-	aggs, err := rd.Aggregate(context.Background(), q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range aggs {
-		if n, ok := got[a.Dst.Addr]; a.Dst.Group == OtherAS && (!ok || n == 0) {
-			t.Errorf("edge to %q, which is no provider", a.Dst.Addr)
-		}
-	}
-
-	q.Search = "Net6 (AS64506)"
-	if got := devices(q); len(got) != 2 || got["203.0.6.1"] != 0 {
-		t.Errorf("search for a provider: %v", got)
-	}
-	if groups, _ := rd.GroupsWithDevice(context.Background(), q); len(groups) != 1 || groups[0] != OtherAS {
-		t.Errorf("search opens %v", groups)
-	}
-	q.Search, q.Addresses = "", true
-	if got := devices(q); len(got) != 2*(moreAS+2)+1 {
-		t.Errorf("by address: %d", len(got))
-	}
-}
-
-// recordSource is a flow.Source without names.
-type recordSource []flow.Record
-
-func (s recordSource) Records(_ context.Context, _ flow.Query, fn func(flow.Record)) error {
-	for _, r := range s {
-		fn(r)
-	}
-	return nil
-}
-func (recordSource) DeviceName(string) string { return "" }
-func (recordSource) Gateway(string) string    { return "" }
-
-func (recordSource) DeviceService(string, string, uint16) (string, bool) { return "", false }

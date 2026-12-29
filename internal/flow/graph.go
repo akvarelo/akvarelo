@@ -71,9 +71,6 @@ type Node struct {
 	// Solo: the only active device of its group - drawn without a hull,
 	// because a group with one member is not a group.
 	Solo bool `json:"solo,omitempty"`
-	// Provider: a "device" that stands for all addresses of one provider,
-	// Devices of them (see End.Provider).
-	Provider bool `json:"provider,omitempty"`
 	// Scope is "internal" (RFC 1918) or "external".
 	Scope string `json:"scope"`
 	// Ring is the ring this node belongs to, empty when rings are off.
@@ -241,7 +238,6 @@ func (b Builder) Build(ctx context.Context, store Store, q Query, rings, cluster
 			n.Label = d.Name
 		}
 		n.Parent = "grp:" + d.Group
-		n.Provider, n.Devices = d.Addresses > 0, d.Addresses
 	}
 
 	edges := map[string]*Edge{}
@@ -570,7 +566,9 @@ func (b Builder) resolve(ctx context.Context, store Store, q Query, groups []Gro
 
 	solo := map[string]bool{}
 	for _, gi := range groups {
-		if gi.Devices == 1 {
+		// A provider keeps its name also with one address: the address alone
+		// would not tell whose it is.
+		if gi.Devices == 1 && (gi.Private || gi.Auto) {
 			solo[gi.Name] = true
 			eff.Expanded[gi.Name] = true
 			delete(opened, gi.Name)

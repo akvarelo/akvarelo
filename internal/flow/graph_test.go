@@ -490,3 +490,16 @@ func TestClusterNone(t *testing.T) {
 		}
 	}
 }
+
+// A provider with one address keeps its name; a private group and a bare /24
+// with one device are drawn as that device.
+func TestProviderIsNeverSolo(t *testing.T) {
+	_, solo, _, err := Builder{}.resolve(context.Background(), nil, Query{}, []GroupInfo{
+		{Name: "Example Transit (AS64500)", Devices: 1},
+		{Name: "Clients", Devices: 1, Private: true},
+		{Name: "203.0.113.0/24", Devices: 1, Auto: true},
+	})
+	if err != nil || len(solo) != 2 || solo["Example Transit (AS64500)"] {
+		t.Errorf("solo %v, %v", solo, err)
+	}
+}

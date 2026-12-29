@@ -73,3 +73,23 @@ func TestDeviceServices(t *testing.T) {
 	p.Wait("document.getElementById('dg-spinner').hidden && " + picked + " === ''")
 	p.NoErrors()
 }
+
+// A picked line is all that stays bright, and all the table lists; providers
+// are nodes of their own.
+func TestOneConnection(t *testing.T) {
+	b := browsertest.Open(t)
+	url := browsertest.Start(t, "-demo", "-listen=ADDR", "-networks=networks.yaml", "-exporters=exporters.yaml")
+	p := b.Page(t, 1500, 900)
+	p.Go(url + "/")
+	p.Wait("cyInstance.edges().length > 5 && document.getElementById('spinner').hidden")
+	p.Eval("void cyInstance.edges()[0].select()", nil)
+	p.Wait("cyInstance.edges().not('.faded').length === 1 && !cyInstance.edges()[0].source().hasClass('faded')")
+	p.Click("#btn-table")
+	p.Wait("!document.getElementById('table-scope').hidden")
+	const rows = "[...document.querySelectorAll('#flows tbody tr.data')]"
+	p.Wait(rows + `.length > 0 && fetch('api/flows?by=device&limit=5000').then((r) => r.json()).then((t) =>
+		t.rows.length > ` + rows + `.length)`)
+	p.Click("#table-scope")
+	p.Wait("cyInstance.elements('.faded').length === 0 && document.getElementById('table-scope').hidden")
+	p.NoErrors()
+}

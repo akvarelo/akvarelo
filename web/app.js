@@ -21,10 +21,7 @@
     expandable: [],
     rings: [],
     ringGeometry: null,
-    // Angle each node holds on its ring, cached per ring membership. Without
-    // this a node would be re-sorted on every layout run and an expand would
-    // fling it to the far side of the circle.
-    ringAngles: new Map(),
+    children: new Set(), // nodes inside a hull at the last layout
     auto: true,
     ringMode: load('ringMode', 'scope'),
     labelMode: load('labelMode', 'smart'),
@@ -35,6 +32,9 @@
     sort: { key: 'bytes', desc: true },
     rows: [],
     lastTableQuery: null,
+    tableQuery: null, // the last one asked for
+    scope: null, // see currentScope
+    scopeNode: null,
     nextRefresh: 0,
     requestSeq: 0,
     lastSignature: '',
@@ -74,6 +74,7 @@
     fit: 'btn-fit', relayout: 'btn-relayout',
     chips: 'expanded-chips', ctx: 'ctx-menu', tablePanel: 'table-panel',
     tableBtn: 'btn-table', tableCount: 'table-count', flowsHead: 'flows-head',
+    tableScope: 'table-scope',
     tableResize: 'table-resize',
     flowsBody: 'flows-body', tableMode: 't-mode', groupBy: 't-groupby',
     colsBtn: 'btn-cols', colMenu: 'col-menu', csv: 'btn-csv',
@@ -325,6 +326,9 @@
         selector: 'edge:selected',
         style: { 'line-color': cssVar('--warn'), 'target-arrow-color': cssVar('--warn') },
       },
+      // Everything but the picked connection, see spotlight().
+      { selector: 'node.faded', style: { 'opacity': 0.15 } },
+      { selector: 'edge.faded', style: { 'opacity': 0.05 } },
     ];
   }
 
@@ -390,26 +394,139 @@
     });
   }
 
-  // Angles stay put as long as the ring holds the same members. Only when a
-  // node joins or leaves are they recomputed from the current layout - so
-  // expanding a group moves that group, not the whole ring.
-  function ringAngles(name, set, cx, cy0) {
-    const members = set.map((n) => n.id()).sort();
-    const key = members.join('|');
-    const cached = state.ringAngles.get(name);
-    if (cached && cached.key === key) return cached.angles;
+  // The outer rings are not part of the force layout: hundreds of providers
+  // would push the networks around, and they get their place afterwards.
+  function innerElements() {
+    const inner = state.rings.length ? cy.nodes().filter((n) => !n.isChild() && n.data('ring') === state.rings[0].name) : cy.collection();
+    if (inner.empty()) return cy.elements();
+    const nodes = inner.union(inner.descendants());
+    return nodes.union(nodes.edgesWith(nodes));
+  }
 
-    const sorted = set.toArray().sort((a, b) => angleOf(a, cx, cy0) - angleOf(b, cx, cy0));
-    const angles = new Map();
-    sorted.forEach((n, idx) => {
-      // With only a few nodes keep the angle the layout gave them - an even
-      // spread would drag two nodes to opposite sides for nothing.
-      angles.set(n.id(), sorted.length >= 4
-        ? (idx / sorted.length) * 2 * Math.PI
-        : angleOf(n, cx, cy0));
+  // The direction in which the peers of an outer node lie.
+  function peerAngle(node, cx, cy0) {
+    let x = 0, y = 0;
+    node.union(node.descendants()).connectedEdges().connectedNodes().forEach((p) => {
+      if (p.same(node) || p.ancestors().contains(node)) return;
+      const at = p.position();
+      x += at.x - cx;
+      y += at.y - cy0;
     });
-    state.ringAngles.set(name, { key, angles });
-    return angles;
+    return Math.atan2(y, x);
+  }
+
+  // rowAngles walks around a circle and gives every box the angle it needs to
+  // clear the one before it: beside each other where the circle runs level,
+  // above each other at its sides. total is the whole way round.
+  function rowAngles(boxes, r, extra) {
+    const angles = [];
+    let a = -Math.PI;
+    boxes.forEach((b, i) => {
+      angles.push(a);
+      const next = boxes[(i + 1) % boxes.length];
+      const w = (b.w + next.w) / 2 + ROW_GAP;
+      const h = (b.h + next.h) / 2 + ROW_GAP;
+      // the middle of the step decides whether it runs level
+      const step = (at) => Math.min(w / Math.abs(Math.sin(at)), h / Math.abs(Math.cos(at)), 2 * w) / r;
+      a += step(a + step(a) / 2) + extra;
+    });
+    return { angles, total: a + Math.PI };
+  }
+
+  const ROW_GAP = 24;
+
+  // placeRows puts nodes on circles from radius on outwards, the largest by
+  // traffic inside, and returns the circles' outer edge. Within a circle the
+  // order follows the peers.
+  function placeRows(set, radius, cx, cy0) {
+    const todo = set.toArray()
+      .sort((a, b) => b.isParent() - a.isParent() ||
+        b.data('bytesIn') + b.data('bytesOut') - a.data('bytesIn') - a.data('bytesOut'))
+      .map((node) => {
+        const box = node.boundingBox({ includeEdges: false });
+        return { node, w: box.w, h: box.h, angle: peerAngle(node, cx, cy0) };
+      });
+    let rows = 0;
+    let mid = radius;
+    while (todo.length) {
+      const half = todo[0].node.isParent() ? Math.max(...todo.filter((b) => b.node.isParent()).map((b) => Math.hypot(b.w, b.h) / 2))
+        : Math.max(...todo.map((b) => b.w)) / 2;
+      mid = radius + half;
+      const order = (n) => todo.slice(0, n).sort((a, b) => a.angle - b.angle);
+      let lo = 1, hi = todo.length;
+      while (lo < hi) {
+        const n = Math.ceil((lo + hi) / 2);
+        if (rowAngles(order(n), mid, 0).total <= 2 * Math.PI) lo = n;
+        else hi = n - 1;
+      }
+      const row = order(lo);
+      let angles = row.map((b) => b.angle);
+      if (row.length >= 4) {
+        // spread the rest of the circle evenly
+        let min = 0, max = 2 * Math.PI / row.length;
+        for (let i = 0; i < 20; i++) {
+          const extra = (min + max) / 2;
+          if (rowAngles(row, mid, extra).total <= 2 * Math.PI) min = extra;
+          else max = extra;
+        }
+        angles = rowAngles(row, mid, min).angles;
+      } else {
+        // A few stay in the direction of their peers, clear of each other.
+        const need = rowAngles(row, mid, 0).total / row.length;
+        for (let i = 1; i < angles.length; i++) angles[i] = Math.max(angles[i], angles[i - 1] + need);
+      }
+      row.forEach((b, i) => moveNode(b.node, cx + mid * Math.cos(angles[i]), cy0 + mid * Math.sin(angles[i])));
+      todo.splice(0, lo);
+      radius = mid + half + ROW_GAP;
+      rows++;
+    }
+    return { rows, mid, edge: radius };
+  }
+
+  function topPlaces() {
+    const places = new Map();
+    cy.nodes().forEach((n) => {
+      if (n.isChild()) return;
+      places.set(n.id(), { ring: n.data('ring'), x: n.position('x'), y: n.position('y'), w: n.boundingBox({ includeEdges: false }).w, hull: n.isParent() });
+    });
+    return places;
+  }
+
+  // refreshOuter handles the common refresh: a few providers came or went.
+  // Everything else keeps its place; newcomers take the free places, the rest
+  // of them a new circle outside. False when more than that changed.
+  function refreshOuter(before) {
+    const g = state.ringGeometry;
+    if (!g || g.rings.length !== 2) return false;
+    const outer = g.rings[1];
+    const now = topPlaces();
+    const free = [];
+    for (const [id, p] of before) {
+      const n = now.get(id);
+      if (n && n.ring === p.ring && n.hull === p.hull) continue;
+      if (n || p.hull || p.ring !== outer.name) return false;
+      free.push(p);
+    }
+    let added = cy.collection();
+    for (const [id, p] of now) {
+      if (before.has(id)) continue;
+      if (p.hull || p.ring !== outer.name) return false;
+      added = added.union(cy.getElementById(id));
+    }
+    if (cy.nodes().some((n) => n.isChild() && !state.children.has(n.id()))) return false;
+    const rest = added.filter((n) => {
+      const w = n.boundingBox({ includeEdges: false }).w;
+      const i = free.findIndex((p) => p.w + ROW_GAP / 2 >= w);
+      if (i < 0) return true;
+      n.position({ x: free[i].x, y: free[i].y });
+      free.splice(i, 1);
+      return false;
+    });
+    if (rest.nonempty()) {
+      g.edge = placeRows(rest, g.edge, g.cx, g.cy).edge;
+      outer.r = g.edge;
+    }
+    return true;
   }
 
   // fcose places compounds by nesting forces but does not guarantee that
@@ -479,21 +596,10 @@
     return true;
   }
 
-  function angleOf(node, cx, cy0) {
-    const p = node.position();
-    return Math.atan2(p.y - cy0, p.x - cx);
-  }
-
-  function extentOf(nodes) {
-    let max = 0;
-    nodes.forEach((n) => { max = Math.max(max, Math.max(n.width(), n.height()) / 2); });
-    return max;
-  }
-
   // Arrange the rings from the inside out. The innermost ring keeps whatever
   // the layout produced - forcing it onto a circle as well would throw away
-  // the structure the layout found. Every outer ring lands on a circle, in
-  // the angular order the layout gave it, so short edges stay short.
+  // the structure the layout found. Every outer ring lands on one or more
+  // circles around it, see placeRows.
   function arrangeRings() {
     state.ringGeometry = null;
     if (!state.rings.length) {
@@ -509,6 +615,7 @@
     }
 
     const inner = byRing[0].length ? byRing[0] : tops;
+    state.children = new Set(cy.nodes().filter((n) => n.isChild()).map((n) => n.id()));
     const bb = inner.boundingBox();
     const cx = (bb.x1 + bb.x2) / 2;
     const cy0 = (bb.y1 + bb.y2) / 2;
@@ -531,21 +638,13 @@
       const set = byRing[i];
       if (set.length === 0) continue;
 
-      let circumference = 0;
-      set.forEach((n) => { circumference += Math.max(n.width(), 90) + 70; });
-      const ring = Math.max(radius + extentOf(set) + 90, circumference / (2 * Math.PI));
-
-      const angles = ringAngles(state.rings[i].name, set, cx, cy0);
-      set.forEach((n) => {
-        const a = angles.get(n.id());
-        moveNode(n, cx + ring * Math.cos(a), cy0 + ring * Math.sin(a));
-      });
-
-      geometry.push({ name: state.rings[i].name, r: ring, internet: !state.rings[i].internal });
-      radius = ring + extentOf(set);
+      const placed = placeRows(set, radius + 90, cx, cy0);
+      // One circle of nodes sits on its ring, several are enclosed by it.
+      geometry.push({ name: state.rings[i].name, r: placed.rows > 1 ? placed.edge : placed.mid, internet: !state.rings[i].internal });
+      radius = placed.edge;
     }
 
-    state.ringGeometry = { cx, cy: cy0, rings: geometry };
+    state.ringGeometry = { cx, cy: cy0, rings: geometry, edge: radius };
     cy.fit(undefined, 50);
     capZoom();
     drawRings();
@@ -692,13 +791,13 @@
       if (n.expanded) return '▾ ' + n.label;
       return '▸ ' + n.label + (n.devices ? '  ·  ' + n.devices : '');
     }
-    return n.provider ? n.label + '  ·  ' + n.devices : n.label;
+    return n.label;
   }
 
   // data() merges, so a field left out keeps its previous value. Every field
   // is set explicitly.
   const NODE_DEFAULTS = {
-    parent: null, expanded: false, collapsed: false, auto: false, solo: false, provider: false, devices: 0,
+    parent: null, expanded: false, collapsed: false, auto: false, solo: false, devices: 0,
     role: '', ports: [], addr: '', peers: 0, bytesIn: 0, bytesOut: 0,
     scope: 'internal', ring: '', site: '', netRole: '', clusterKind: '',
   };
@@ -791,6 +890,7 @@
 
     const wanted = new Set([...nodes, ...edges].map((e) => e.data.id));
 
+    const before = topPlaces();
     cy.batch(() => {
       cy.elements().forEach((ele) => {
         if (!wanted.has(ele.id())) cy.remove(ele);
@@ -800,10 +900,12 @@
       for (const e of edges) upsert(e);
     });
 
-    if (structureChanged || opts.relayout) {
+    if (structureChanged && !opts.relayout && !state.firstLayout && refreshOuter(before)) {
+      drawRings();
+    } else if (structureChanged || opts.relayout) {
       const randomize = state.firstLayout || opts.randomize;
       state.firstLayout = false;
-      const layout = cy.layout(layoutOptions(randomize));
+      const layout = innerElements().layout(layoutOptions(randomize));
       layout.one('layoutstop', () => {
         separateCompounds();
         arrangeRings();
@@ -814,6 +916,7 @@
       drawRings();
     }
     refreshDetails();
+    syncScope();
   }
 
   function upsert(def, snap) {
@@ -913,7 +1016,6 @@
       if (d.devices) rows.push(['Devices', formatCount(d.devices)]);
     } else if (d.kind === 'device') {
       rows.push(['Group', escapeHTML(d.group)]);
-      if (d.provider) rows.push(['Addresses', formatCount(d.devices)]);
       if (d.addr && d.addr !== d.label) rows.push(['Address', escapeHTML(d.addr)]);
     }
     if (d.site) rows.push(['Site', escapeHTML(d.site)]);
@@ -936,10 +1038,6 @@
     if (d.kind === 'cluster') {
       html += focusButton('Only ' + d.label, { q: d.label, dir: 'any' },
         'Filters on the attribute value; works when it also appears in a name');
-    } else if (d.provider) {
-      html += focusButton('Show its addresses', { q: d.addr, dir: 'any' });
-      html += focusButton('… as source', { q: d.addr, dir: 'src' });
-      html += focusButton('… as destination', { q: d.addr, dir: 'dst' });
     } else if (d.kind === 'device') {
       html += focusButton('Only this device', { q: d.addr, dir: 'any' });
       html += focusButton('… as source', { q: d.addr, dir: 'src' });
@@ -1111,7 +1209,7 @@
       items.push(SEP);
       items.push({ label: 'Copy group name', run: () => copyText(d.group) });
     } else {
-      items.push({ label: d.provider ? 'Show its addresses' : 'Only this device', run: () => applyFocus({ q: d.addr, dir: 'any' }) });
+      items.push({ label: 'Only this device', run: () => applyFocus({ q: d.addr, dir: 'any' }) });
       items.push({ label: 'Only as source', run: () => applyFocus({ q: d.addr, dir: 'src' }) });
       items.push({ label: 'Only as destination', run: () => applyFocus({ q: d.addr, dir: 'dst' }) });
       items.push(SEP);
@@ -1120,14 +1218,11 @@
         items.push({ label: 'Collapse ' + d.group, run: () => toggleGroup(d.group) });
       }
       items.push(SEP);
-      items.push({ label: d.provider ? 'Copy name' : 'Copy IP address', run: () => copyText(d.addr) });
+      items.push({ label: 'Copy IP address', run: () => copyText(d.addr) });
     }
     items.push({
       label: 'Show flows in the table',
-      run: () => {
-        applyFocus({ q: d.kind === 'device' ? d.addr : d.group, dir: 'any' });
-        if (!state.tableOpen) setTableOpen(true);
-      },
+      run: () => showFlows(d.id),
     });
     return items;
   }
@@ -1150,10 +1245,7 @@
     items.push(SEP);
     items.push({
       label: 'Show flows in the table',
-      run: () => {
-        applyFocus({ q: srcKey, dir: 'src' });
-        if (!state.tableOpen) setTableOpen(true);
-      },
+      run: () => showFlows(d.id),
     });
     return items;
   }
@@ -1167,7 +1259,6 @@
       {
         label: 'Re-layout',
         run: () => {
-          state.ringAngles.clear();
           reload({ relayout: true, randomize: true });
         },
       },
@@ -1245,8 +1336,88 @@
     // elsewhere keeps the parameter string stable, so expanding a group does
     // not drag a full table reload along with it.
     if (el.tableMode.value !== 'view') p.delete('expanded');
+    if (state.scope) p.set('filter', [p.get('filter'), state.scope.expr].filter(Boolean).join(' AND '));
     return p;
   }
+
+  /* ---------- One connection in view ---------- */
+
+  // The filter expression for one end of the flows drawn at a node.
+  function endExpr(node, side) {
+    const d = node.data();
+    if (d.kind === 'device') return `${side}Addr = ${JSON.stringify(d.addr)}`;
+    if (d.kind === 'group') return `${side}Group = ${JSON.stringify(d.group)}`;
+    return node.union(node.ancestors()).map((n) =>
+      `${side}${n.data('clusterKind') === 'role' ? 'Role' : 'Site'} = ${JSON.stringify(n.data('label'))}`).join(' AND ');
+  }
+
+  // The selected connection, or the node picked with "Show flows in the
+  // table": the graph fades everything else and the table lists its flows.
+  function currentScope() {
+    const edge = cy.edges(':selected').first();
+    if (edge.nonempty()) {
+      return {
+        id: edge.id(),
+        label: `${edge.source().data('label')} → ${edge.target().data('label')}`,
+        expr: `(${endExpr(edge.source(), 'Src')} AND ${endExpr(edge.target(), 'Dst')})`,
+      };
+    }
+    const node = cy.nodes(':selected').filter((n) => n.id() === state.scopeNode).first();
+    if (node.empty()) return null;
+    return { id: node.id(), label: node.data('label'), expr: `((${endExpr(node, 'Src')}) OR (${endExpr(node, 'Dst')}))` };
+  }
+
+  function syncScope() {
+    const before = state.scope ? state.scope.expr : '';
+    state.scope = currentScope();
+    if (!state.scope || state.scope.id !== state.scopeNode) state.scopeNode = null;
+    spotlight();
+    el.tableScope.hidden = !state.scope;
+    el.tableScope.textContent = state.scope ? state.scope.label : '';
+    if (state.tableOpen && before !== (state.scope ? state.scope.expr : '')) loadTable();
+  }
+
+  // What the scope keeps bright: its lines and the nodes they join.
+  function scopeElements() {
+    const ele = cy.getElementById(state.scope.id);
+    const lines = ele.isEdge() ? ele : ele.union(ele.descendants()).connectedEdges();
+    return lines.union(lines.connectedNodes()).union(ele);
+  }
+
+  function spotlight() {
+    cy.batch(() => {
+      cy.elements().removeClass('faded');
+      if (!state.scope) return;
+      const bright = scopeElements();
+      // A faded parent fades its children, so the hulls around stay too.
+      const keep = bright.union(bright.nodes().ancestors()).union(bright.nodes().descendants());
+      cy.elements().difference(keep).addClass('faded');
+    });
+  }
+
+  // showFlows lists the flows of a node or line and brings it into view,
+  // without a new filter: the graph stays as it is.
+  function showFlows(id) {
+    const ele = cy.getElementById(id);
+    if (ele.empty()) return;
+    state.scopeNode = ele.isNode() ? id : null;
+    cy.elements(':selected').unselect();
+    ele.select();
+    syncScope();
+    if (!state.tableOpen) setTableOpen(true);
+    const eles = scopeElements();
+    cy.stop();
+    cy.animate({ fit: { eles, padding: 80 } }, {
+      duration: 300,
+      complete: () => {
+        if (cy.zoom() > MAX_FIT_ZOOM) {
+          cy.zoom({ level: MAX_FIT_ZOOM, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+        }
+      },
+    });
+  }
+
+  el.tableScope.addEventListener('click', () => cy.elements(':selected').unselect());
 
   function renderColumnMenu() {
     el.colMenu.innerHTML = COLUMNS.map((c) =>
@@ -1334,9 +1505,11 @@
   }
 
   async function loadTable() {
+    const query = tableParams().toString();
+    state.tableQuery = query;
     try {
-      const query = tableParams().toString();
       const body = await api('GET', 'api/flows?' + query);
+      if (state.tableQuery !== query) return; // another one was asked for since
       state.rows = body.rows || [];
       state.lastTableQuery = query;
       renderTable(body);
@@ -1459,16 +1632,18 @@
   cy.on('dbltap', 'node[kind = "cluster"][!collapsed]', (ev) => toggleBubble(ev.target.id()));
 
   cy.on('dbltap', 'node[kind = "device"]', (ev) => {
-    if (ev.target.data('provider')) {
-      applyFocus({ q: ev.target.data('addr'), dir: 'any' });
-      return;
-    }
     const group = ev.target.data('group');
     if (!state.expanded.delete(group)) return;
     reload({ relayout: true });
   });
 
-  cy.on('select unselect', () => refreshDetails());
+  // Picking another element unselects first: look once both have happened.
+  let scopeTimer = null;
+  cy.on('select unselect', () => {
+    refreshDetails();
+    clearTimeout(scopeTimer);
+    scopeTimer = setTimeout(syncScope, 0);
+  });
   // Dim every edge that does not touch the hovered node, so the arrows
   // crossing an expanded group are distinguishable from those ending in it.
   cy.on('mouseover', 'node', (ev) => {
@@ -1551,7 +1726,6 @@
   el.ringMode.addEventListener('change', () => {
     state.ringMode = el.ringMode.value;
     save('ringMode', state.ringMode);
-    state.ringAngles.clear();
     reload({ relayout: true });
   });
 
@@ -1565,7 +1739,6 @@
     state.clusterMode = el.clusterMode.value;
     save('clusterMode', state.clusterMode);
     state.toggled.clear(); // the bubbles are others now
-    state.ringAngles.clear();
     reload({ relayout: true, randomize: true });
   });
 
@@ -1574,7 +1747,6 @@
   el.expandAll.addEventListener('click', expandAll);
   el.fit.addEventListener('click', fitView);
   el.relayout.addEventListener('click', () => {
-    state.ringAngles.clear();
     reload({ relayout: true, randomize: true });
   });
 
