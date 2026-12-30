@@ -17,7 +17,7 @@ In:
 - Network list in the web UI: name, role, site and the gateway it ends on
   (core or a firewall). Private networks seen in the flows but missing in
   the list are shown for adding.
-- Path colouring from the gateways: local / core / firewall / internet.
+- Path colouring from the gateways: local / routed / firewall / internet.
 - Filter templates (for example "hide ephemeral ports", "hide multicast").
 
 Out (for now):
@@ -44,10 +44,10 @@ Out (for now):
 - Network list, edited in the UI, applied at query time.
 - Undocumented networks per /24 with device count and last seen.
 
-### M3 – Paths
+### M3 – Paths (done)
 
 - Path colouring from the gateway in the network list: graph edges show
-  local / core / firewall (which one) / internet.
+  local / routed / firewall / internet.
 
 ## Open questions
 

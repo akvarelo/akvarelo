@@ -101,7 +101,7 @@ podman run --rm -p 8080:8080 akvarelo:dev -demo
 | `-config` | – | path to the YAML configuration |
 | `-listen` | `:8080` | listen address, overrides the configuration |
 | `-web` | – | serve the frontend from disk instead of the binary |
-| `-db` | `akvarelo.db` | SQLite file for diagrams, custom objects, filter templates and device entries |
+| `-db` | `akvarelo.db` | SQLite file for diagrams, custom objects, filter templates, device entries and device services |
 | `-networks` | `networks.yaml` | network list: name, role, site and gateway per prefix (see `docs/architecture.md`) |
 | `-networks-readonly` | `false` | show the network list without editing it |
 | `-exporters` | – | exporter list (`exporters.yaml`: address, name, sampling rate) to edit in the settings; new flows are stored with these names (tables of `-create-tables`) |
@@ -325,7 +325,7 @@ internal/flow/        core types, Store interface, shared queries (Reader), grap
 internal/clickhouse/  Store over the flows table, reverse DNS
 internal/demo/        topology and flow generator (-demo)
 internal/networks/    network list, undocumented networks
-internal/netpath/     path of a flow: local, core, firewall, internet
+internal/netpath/     path of a flow: local, routed, firewall, internet
 internal/state/       SQLite: diagrams, objects, filter templates, devices
 internal/httpapi/     routes, query parsing, JSON and CSV
 web/                  frontend, embedded into the binary
@@ -355,7 +355,9 @@ pulls nothing from a CDN at runtime. Go modules are downloaded at build time
 (`go.sum` pins them); the Nix build pins them with `vendorHash`.
 
 In demo mode, windows beyond twelve hours are sampled and scaled up; the
-status line then shows `sampled 1:n`. ClickHouse aggregates in full.
+status line then shows `sampled 1:n`. With ClickHouse the bytes are never
+sampled that way, but a window is cut to its 200 000 largest conversations:
+in long windows of a busy network the smallest ones are missing.
 
 ## Built on
 

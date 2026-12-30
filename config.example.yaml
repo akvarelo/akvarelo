@@ -4,7 +4,7 @@
 
 listen: ":8080"
 
-# Read-only access to the flow database over ClickHouse's HTTP interface
+# The flow database over ClickHouse's HTTP interface
 # (port 8123, not the native port 9000). Ignored in demo mode (-demo).
 clickhouse:
   addr: "clickhouse:8123"
@@ -21,8 +21,8 @@ graph:
   # Time window used when the URL carries none.
   default_window: 1h
   # Upper bound, so nobody accidentally queries a year. The UI offers up to
-  # seven days.
-  max_window: 168h
+  # 14 days.
+  max_window: 336h
   # Truncation of large graphs - the largest edges survive.
   max_edges: 1500
   max_nodes: 800
@@ -48,7 +48,3 @@ services:
   8006: "Proxmox"
   9000: "Portainer"
   19999: "Netdata"
-
-# Where networks terminate: core switch (routed without firewall rules) or
-# firewall. Edges get coloured by path (local, core, fw, internet) and the
-# filter knows Path, SrcGw, DstGw. Leave the section out to switch it off.

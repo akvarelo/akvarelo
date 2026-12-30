@@ -5,7 +5,7 @@ flowchart LR
   NET["switches, routers, firewalls"] -->|NetFlow / sFlow| AK["collector<br>(goflow2 or Akvorado)"]
   AK --> CH[(ClickHouse)]
   B[Browser] -->|HTTP| AV[Akvarelo]
-  AV -->|read only| CH
+  AV -->|"flows: read only"| CH
   AV -->|PTR| DNS[(DNS)]
   AV --- DB[(akvarelo.db)]
   AV --- NL[/networks.yaml/]
@@ -33,7 +33,8 @@ small data in SQLite and serves the web UI and API on one port.
   Akvarelo writes them, dictionaries read them while flows are stored. In
   tables rather than files, so ClickHouse and Akvarelo share no volume.
 - **SQLite** (`-db`): diagrams, custom objects, filter templates, device
-  entries (manual names, extra addresses). Small, edited data.
+  entries (manual names, extra addresses), device services (names for one
+  port of one device). Small, edited data.
 - **networks.yaml** (`-networks`): the network list, see below.
 - **No browser state** besides UI preferences (theme, panel sizes).
 
@@ -57,8 +58,8 @@ Network attributes on the flow (Akvorado fills them) are the fallback.
 ```
 
 - Gateway decides the path of a flow: same network → local; both ends on
-  `core` → core (no firewall rules); an end behind a firewall → that
-  firewall; outside private space → internet. The graph colours edges by
+  `core` → routed (no firewall rules); an end behind a firewall → firewall;
+  outside private space → internet. The graph colours edges by
   path and the filter knows `Path`, `SrcGw`, `DstGw`.
 - Undocumented networks: private addresses from the flows that no entry
   covers, per /24, so they can be added with one click.
