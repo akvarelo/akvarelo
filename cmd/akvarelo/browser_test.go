@@ -49,6 +49,8 @@ func TestDeviceServices(t *testing.T) {
 	url := browsertest.Start(t, "-demo", "-listen=ADDR", "-networks=networks.yaml", "-exporters=exporters.yaml")
 	p := b.Page(t, 1500, 900)
 	p.Go(url + "/")
+	// once it is up, the page saves its own view; what is written before that is lost
+	p.Wait("document.getElementById('dg-status').textContent.includes('device pairs') && document.getElementById('dg-spinner').hidden")
 	p.Eval(`fetch('api/diagrams/d1', {method: 'PUT', body: JSON.stringify({name: 'sql', data: {id: 'd1', name: 'sql',
 		members: ['grp:Clients-Workshop', 'dev:10.20.10.25'], ports: {'dev:10.20.10.25>grp:Clients-Workshop': ['tcp/0']}}})}).then((r) => r.status)`, nil)
 	const picked = "[...dg.view().links.get('grp:Clients-Workshop>dev:10.20.10.25')?.ports.values() || []].filter((p) => p.included).map((p) => p.label).join()"
