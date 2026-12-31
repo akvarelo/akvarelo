@@ -1,0 +1,52 @@
+# A tag v1.2.3 publishes ghcr.io/akvarelo/akvarelo:1.2.3, and as "latest"
+# unless it is a pre-release such as v1.2.3-rc1.
+name: image
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/akvarelo/akvarelo
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker build --pull -f Containerfile -t "$IMAGE:$version" \
+            --build-arg "VERSION=$version" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$version" \
+            --label "org.opencontainers.image.licenses=MIT" .
+      - name: Check that it starts
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          docker run --rm "$IMAGE:$version" -version | tee /dev/stderr | grep -qF "$version"
+      - name: Push
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$version"
+          case $version in
+            *-*) ;;
+            *) docker tag "$IMAGE:$version" "$IMAGE:latest"; docker push "$IMAGE:latest" ;;
+          esac

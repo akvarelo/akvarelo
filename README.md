@@ -350,6 +350,10 @@ The shared look (`kit.css`, `kit.js`) comes from the Go module
 `go test ./...` also opens every page in a headless Chromium (light, dark,
 two window sizes) when one is in `PATH`; without it these tests are skipped.
 
+GitHub runs these tests and `govulncheck` on every push. A tag `v1.2.3` also
+builds the container image and publishes it as
+`ghcr.io/akvarelo/akvarelo:1.2.3` (linux/amd64).
+
 Frontend libraries live in `web/vendor/` and are committed, so the binary
 pulls nothing from a CDN at runtime. Go modules are downloaded at build time
 (`go.sum` pins them); the Nix build pins them with `vendorHash`.
