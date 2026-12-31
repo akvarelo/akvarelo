@@ -30,6 +30,6 @@ jobs:
       - name: go test
         env:
           BROWSER: google-chrome # set: the page tests fail instead of being skipped
-        run: go test ./...
+        run: go test -count=1 ./... # not from the cache: Chrome changes too
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
